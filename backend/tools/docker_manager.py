@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import threading
 from typing import Any
 
@@ -274,6 +274,7 @@ class DockerManager:
         *,
         filesystem_manager: FilesystemManager | None = None,
         workspaces_dir: str | Path | None = None,
+        host_workspaces_dir: str | Path | None = None,
         default_config: ContainerConfig | None = None,
         client: docker.DockerClient | None = None,
         client_factory: Callable[[], docker.DockerClient] | None = None,
@@ -286,6 +287,9 @@ class DockerManager:
                 guarantee identical project-to-workspace resolution.
             workspaces_dir: Base workspace directory when no
                 ``filesystem_manager`` is supplied.
+            host_workspaces_dir: Optional daemon-host workspace root used to
+                translate container-local workspace paths into host bind-mount
+                paths when the backend runs inside a container.
             default_config: Default :class:`ContainerConfig` applied to created
                 project containers.
             client: Optional pre-constructed Docker SDK client (useful for tests).
@@ -296,6 +300,9 @@ class DockerManager:
         self.filesystem = filesystem_manager or FilesystemManager(
             workspaces_dir=workspaces_dir
         )
+        self.host_workspaces_dir = (
+            str(host_workspaces_dir).strip() if host_workspaces_dir is not None else None
+        ) or None
         self.default_config = default_config or ContainerConfig()
         self.auto_create_workspace = auto_create_workspace
         self._client: docker.DockerClient | None = client
@@ -397,6 +404,20 @@ class DockerManager:
         self._assert_safe_host_mount(resolved)
         return resolved
 
+    def resolve_host_mount_path(self, project_id: str) -> str:
+        """Resolve the daemon-host bind-mount path for ``project_id``."""
+        resolved = self.resolve_workspace_path(project_id)
+        if self.host_workspaces_dir is None:
+            return str(resolved)
+        rel = resolved.relative_to(self.filesystem.workspaces_dir)
+        host_root = self.host_workspaces_dir
+        if host_root.startswith("/"):
+            mapped = str(PurePosixPath(host_root.rstrip("/")) / PurePosixPath(rel.as_posix()))
+        else:
+            mapped = str((Path(host_root) / rel).resolve())
+        self._assert_safe_host_mount(mapped)
+        return mapped
+
     @staticmethod
     def container_name_for_project(project_id: str) -> str:
         """Return the deterministic Docker container name for ``project_id``."""
@@ -405,7 +426,7 @@ class DockerManager:
     def build_container_kwargs(
         self,
         project_id: str,
-        workspace_path: Path,
+        workspace_path: Path | str,
         config: ContainerConfig | None = None,
     ) -> dict[str, Any]:
         """Build hardened ``client.containers.create`` keyword arguments."""
@@ -481,7 +502,8 @@ class DockerManager:
                     config=cfg,
                 )
 
-            create_kwargs = self.build_container_kwargs(project_id, workspace_path, cfg)
+            host_mount_path = self.resolve_host_mount_path(project_id)
+            create_kwargs = self.build_container_kwargs(project_id, host_mount_path, cfg)
             try:
                 container = client.containers.create(**create_kwargs)
             except ImageNotFound as exc:
@@ -996,7 +1018,7 @@ class DockerManager:
             return False
 
     @staticmethod
-    def _assert_safe_host_mount(host_path: Path) -> None:
+    def _assert_safe_host_mount(host_path: Path | str) -> None:
         lower_path = str(host_path).lower()
         for forbidden in _FORBIDDEN_MOUNT_SUBSTRINGS:
             if forbidden in lower_path:

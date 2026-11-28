@@ -73,19 +73,46 @@ class TaskWorker:
         )
         logger.info("TaskWorker started.")
 
-    async def stop(self) -> None:
-        """Signal the worker loop to stop and wait for clean shutdown."""
+    async def stop(self, *, timeout_seconds: float | None = None) -> None:
+        """Signal the worker loop to stop and wait cleanly up to ``timeout_seconds``."""
         self._stop_event.set()
         self._wakeup_event.set()
         if self._loop_task is not None:
             if not self._loop_task.done():
-                self._loop_task.cancel()
-                try:
-                    await self._loop_task
-                except asyncio.CancelledError:
-                    pass
+                if timeout_seconds is not None and timeout_seconds > 0:
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.shield(self._loop_task),
+                            timeout=timeout_seconds,
+                        )
+                    except TimeoutError:
+                        logger.warning(
+                            "TaskWorker did not finish within %.1fs; cancelling worker loop.",
+                            timeout_seconds,
+                        )
+                        self._loop_task.cancel()
+                        try:
+                            await self._loop_task
+                        except asyncio.CancelledError:
+                            pass
+                else:
+                    self._loop_task.cancel()
+                    try:
+                        await self._loop_task
+                    except asyncio.CancelledError:
+                        pass
             self._loop_task = None
         logger.info("TaskWorker stopped.")
+
+    def health_snapshot(self) -> dict[str, object]:
+        """Return safe runtime worker telemetry for readiness and ops checks."""
+        return {
+            "running": self.is_running,
+            "orchestrator_attached": self._orchestrator is not None,
+            "active_task_id": self._active_task_id,
+            "poll_interval_seconds": self._poll_interval_seconds,
+            "coordination_mode": "process-local",
+        }
 
     def notify(self) -> None:
         """Wake the worker loop immediately when a task is created or retried."""

@@ -1,34 +1,66 @@
-
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+build/
+dist/
+develop-eggs/
+eggs/
+pip-wheel-metadata/
+
+# Virtual environments
 .venv/
 venv/
-.pytest_cache/
-.pytest-tmp/
+env/
+.Python
 
-# Environment and secrets
+# Environment & Secrets
 .env
 .env.*
 !.env.example
 
-# Frontend
-node_modules/
-dist/
-
-# IDE
-.vscode/
-.idea/
-
-# Generated projects and data
+# Databases & Local Runtime Storage
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 workspaces/*
 !workspaces/.gitkeep
+artifacts/*
+!artifacts/.gitkeep
+backups/*
+!backups/.gitkeep
+logs/*
+!logs/.gitkeep
 .docker-mount-test/
 
-*.db
-*.sqlite3
+# Pytest, coverage, and tool caches
+.pytest_cache/
+.pytest-tmp/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
 
-# Operating system
+# Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+.next/
+
+# IDE & OS
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 
