@@ -31,23 +31,24 @@ The platform operates through a controlled agent orchestration system rather tha
 
 ### **1.2 Core architectural decisions**
 
-| Area                 | Decision                       |
-| -------------------- | ------------------------------ |
-| Backend              | FastAPI                        |
-| Frontend             | React + Vite                   |
-| Styling              | Tailwind CSS                   |
-| Database             | SQLite                         |
-| ORM                  | SQLAlchemy                     |
-| Validation           | Pydantic                       |
-| Agent orchestration  | Custom Python state machine    |
-| LLM integration      | LiteLLM abstraction            |
-| Cloud models         | Gemini, Groq                   |
-| Local models         | Ollama / Qwen                  |
-| Execution            | Docker                         |
-| Communication        | REST + WebSockets              |
-| Background execution | Persistent task queue + worker |
-| Version control      | Git                            |
-| Initial deployment   | Single server                  |
+| Area                 | Decision                                      |
+| -------------------- | --------------------------------------------- |
+| Backend              | FastAPI                                       |
+| Frontend             | React + Vite                                  |
+| Styling              | Tailwind CSS                                  |
+| Database             | SQLite                                        |
+| ORM                  | SQLAlchemy                                    |
+| Validation           | Pydantic                                      |
+| Authentication       | Mandatory JWT Bearer auth from Phase 1        |
+| Agent orchestration  | Custom Python state machine                   |
+| LLM integration      | LiteLLM + provider structured output adapters |
+| Cloud models         | Gemini, Groq                                  |
+| Local models         | Ollama / Qwen                                 |
+| Execution            | Docker (prebuilt images, `network_mode="none"`) |
+| Communication        | REST + WebSockets                             |
+| Background execution | Persistent SQLite queue + in-process asyncio worker |
+| Version control      | Git                                           |
+| Initial deployment   | Single server                                 |
 
 **Important architectural decision:** Do not introduce LangChain, CrewAI, AutoGen, Redis, Kubernetes, or microservices for the initial MVP.
 
@@ -187,17 +188,15 @@ AI / Runtime
 
 | Module           | Owner          | Public interface               |
 | ---------------- | -------------- | ------------------------------ |
-| `orchestrator/`  | Kartik         | `run_task(task_id)`            |
-| `agents/`        | Kartik         | `execute(context)`             |
-| `llm_gateway/`   | Kartik         | `generate(request)`            |
-| `tool_registry/` | Kartik + Amrit | `invoke(tool_request)`         |
-| `api/`           | Aman           | REST endpoints                 |
-| `database/`      | Aman           | SQLAlchemy models/repositories |
-| `websocket/`     | Aman           | `publish_event(event)`         |
+| `backend/services/` (orchestrator & worker) | Kartik + Aman | `run_task(task_id)`, in-process asyncio worker |
+| `backend/agents/` | Kartik        | `execute(context)`             |
+| `backend/llm/`   | Kartik         | `generate(request)`            |
+| `backend/tools/` | Kartik + Amrit | `invoke(tool_request)`         |
+| `backend/api/`   | Aman           | REST endpoints + WebSocket routes |
+| `backend/database/` | Aman        | SQLAlchemy models/repositories |
+| `backend/services/` (events & WS) | Aman | `publish_event(event)`     |
 | `frontend/`      | Aditya         | REST and WebSocket clients     |
-| `execution/`     | Amrit          | `execute(command_request)`     |
-| `filesystem/`    | Amrit          | File operation interface       |
-| `testing/`       | Amrit          | `run_tests(workspace_id)`      |
+| `docker/`        | Amrit          | Sandbox image, `execute(command_request)`, filesystem, `run_tests(workspace_id)` |
 
 These interfaces must be agreed upon before parallel development begins.
 
@@ -253,34 +252,35 @@ flowchart TD
 
 Every task must follow an explicitly defined state machine.
 
-| State          | Meaning                        |
-| -------------- | ------------------------------ |
-| `PENDING`      | Task created                   |
-| `QUEUED`       | Waiting for worker             |
-| `PLANNING`     | Requirements being analyzed    |
-| `ARCHITECTING` | Architecture being generated   |
-| `DEVELOPING`   | Source code being generated    |
-| `EXECUTING`    | Commands running               |
-| `TESTING`      | Tests being executed           |
-| `DEBUGGING`    | Failures being investigated    |
-| `REVIEWING`    | Implementation being evaluated |
-| `COMPLETED`    | Successfully delivered         |
-| `FAILED`       | Unrecoverable error            |
-| `CANCELLED`    | User cancelled execution       |
+| State               | Meaning                                        |
+| ------------------- | ---------------------------------------------- |
+| `PENDING`           | Task created (transient pre-queue state)       |
+| `QUEUED`            | Waiting for in-process asyncio worker          |
+| `PLANNING`          | Requirements being analyzed                    |
+| `ARCHITECTING`      | Architecture being generated                   |
+| `DEVELOPING`        | Source code being generated                    |
+| `EXECUTING`         | Commands running                               |
+| `TESTING`           | Tests being executed                           |
+| `DEBUGGING`         | Failures being investigated                    |
+| `REVIEWING`         | Implementation being evaluated                 |
+| `AWAITING_APPROVAL` | Paused awaiting explicit user approval decision |
+| `COMPLETED`         | Successfully delivered                         |
+| `FAILED`            | Unrecoverable error or interrupted by restart  |
+| `CANCELLED`         | User cancelled execution                       |
 
 A task must never jump between states without a recorded transition.
 
 ### **4.5 Orchestration rules**
 
-1. Only the orchestrator decides which agent executes next.
+1. Only the orchestrator (and API for initial queueing, cancellation, approval resolution, or explicit retry) decides task state transitions.
 2. Agents receive a structured context, not unrestricted access to the database.
 3. Every agent invocation has a unique ID.
 4. Every LLM response is recorded.
-5. Every tool call is validated before execution.
-6. Agent outputs must conform to predefined schemas.
+5. Every tool call is validated before execution; sensitive operations transition the task to `AWAITING_APPROVAL` until resolved through the backend API.
+6. Agent outputs must conform to predefined Pydantic schemas via provider-specific structured output adapters.
 7. Failed operations must be recorded.
 8. Retry attempts must be bounded.
-9. A task must be resumable from its last persisted checkpoint.
+9. Interrupted active tasks (`PLANNING`..`REVIEWING`, `EXECUTING`, `AWAITING_APPROVAL`) are marked `FAILED` on server restart, while preserving their last persisted checkpoint for explicit user retry via `POST /tasks/{task_id}/retry`.
 10. Every state transition generates a persistent event.
 
 **Retry policy:** Maximum three attempts per recoverable operation. Maximum three debugging cycles for the initial MVP. Exhausted retries transition the task to `FAILED`.
@@ -339,7 +339,7 @@ flowchart TD
 | Ollama   | Local inference                           | Ollama HTTP API |
 | Qwen     | Local coding model                        | Through Ollama  |
 
-LiteLLM will provide provider normalization. Use its Python integration rather than deploying a separate proxy service initially.
+LiteLLM provides base provider connectivity inside the model gateway. Because cloud providers (Gemini, Groq) and local models (Ollama/Qwen) differ in JSON-schema vs. prompt-enforced structured output support, the gateway implements provider-specific structured output adapters with Pydantic validation and controlled retries (up to 3 attempts, feeding validation errors back into repair prompts before falling back across providers). Use LiteLLM's Python integration rather than deploying a separate proxy service initially.
 
 ### **5.3 Model routing**
 
@@ -395,7 +395,7 @@ Response fields:
 | `latency_ms`    | Integer       |
 | `finish_reason` | String        |
 
-API keys must be loaded from environment variables. They must never be stored in prompts, logs, or frontend code.
+API keys, JWT signing secrets, and CORS configuration must be loaded from standardized environment variables. API keys and secrets must never be stored in prompts, logs, or frontend code.
 
 ## **6. Database schema**
 
@@ -420,6 +420,10 @@ erDiagram
     TASKS ||--o{ TASK_EVENTS : generates
     AGENT_RUNS ||--o{ MESSAGES : produces
     TASKS ||--o{ TOOL_CALLS : invokes
+    AGENT_RUNS ||--o{ TOOL_CALLS : executes
+    TASKS ||--o{ APPROVALS : requests
+    AGENT_RUNS ||--o{ APPROVALS : triggers
+    TOOL_CALLS ||--o| APPROVALS : gated_by
     TASKS ||--o{ ARTIFACTS : delivers
 
     USERS {
@@ -441,7 +445,11 @@ erDiagram
         string project_id FK
         string status
         string requirement
+        string model_preference
         int retry_count
+        int debug_cycle_count
+        string checkpoint_data
+        string error_message
         datetime created_at
         datetime updated_at
     }
@@ -450,8 +458,10 @@ erDiagram
         string task_id FK
         string agent_name
         string status
+        string model_used
         string input
         string output
+        string error
         datetime started_at
         datetime completed_at
     }
@@ -460,6 +470,7 @@ erDiagram
         string agent_run_id FK
         string role
         string content
+        int token_count
         datetime created_at
     }
     TASK_EVENTS {
@@ -476,15 +487,32 @@ erDiagram
         string agent_run_id FK
         string tool_name
         string arguments
+        string reason
         string status
         string result
+        string error
+        int duration_ms
         datetime created_at
+    }
+    APPROVALS {
+        string id PK
+        string task_id FK
+        string agent_run_id FK
+        string tool_call_id FK
+        string action_type
+        string summary
+        string arguments
+        string status
+        string comment
+        datetime created_at
+        datetime resolved_at
     }
     ARTIFACTS {
         string id PK
         string task_id FK
         string file_path
         string artifact_type
+        int size_bytes
         datetime created_at
     }
 
@@ -492,16 +520,19 @@ erDiagram
 
 ### **6.3 Table specifications**
 
-| Table         | Important fields                                  | Purpose                      |
-| ------------- | ------------------------------------------------- | ---------------------------- |
-| `users`       | id, email, password_hash                          | User accounts                |
-| `projects`    | id, user_id, name, workspace_id                   | Project management           |
-| `tasks`       | id, project_id, requirement, status               | Persistent task lifecycle    |
-| `agent_runs`  | id, task_id, agent_name, input, output, status    | Agent execution history      |
-| `messages`    | id, agent_run_id, role, content                   | LLM conversation history     |
-| `task_events` | id, task_id, sequence, event_type, payload        | Persistent activity timeline |
-| `tool_calls`  | id, task_id, tool_name, arguments, result, status | Tool execution audit         |
-| `artifacts`   | id, task_id, file_path, artifact_type             | Generated deliverables       |
+| Table         | Important fields                                               | Purpose                      |
+| ------------- | -------------------------------------------------------------- | ---------------------------- |
+| `users`       | id, email, password_hash                                       | User accounts                |
+| `projects`    | id, user_id, name, workspace_id                                | Project management           |
+| `tasks`       | id, project_id, requirement, status, checkpoint_data           | Persistent task lifecycle    |
+| `agent_runs`  | id, task_id, agent_name, model_used, input, output, status     | Agent execution history      |
+| `messages`    | id, agent_run_id, role, content, token_count                   | LLM conversation history     |
+| `task_events` | id, task_id, sequence, event_type, payload                     | Persistent activity timeline |
+| `tool_calls`  | id, task_id, agent_run_id, tool_name, arguments, result, status | Tool execution audit         |
+| `approvals`   | id, task_id, agent_run_id, tool_call_id, action_type, status   | Human approval requests      |
+| `artifacts`   | id, task_id, file_path, artifact_type, size_bytes              | Generated deliverables       |
+
+Execution logs and test results are stored in the existing `tool_calls`, `task_events`, and `agent_runs` tables rather than introducing separate `executions` or `test_runs` tables for the MVP.
 
 ### **6.4 Database constraints**
 
@@ -522,17 +553,21 @@ Base URL:
 
 `/api/v1`
 
-All request and response bodies use JSON.
+All request and response bodies use JSON (except binary artifact downloads). Mandatory JWT Bearer authentication (`Authorization: Bearer <access_token>`) applies from Phase 1 on all endpoints except `/health`, `/auth/register`, and `/auth/login`.
 
-### **7.1 Project endpoints**
+### **7.1 Authentication, health, and project endpoints**
 
-| Method | Endpoint                 | Purpose        |
-| ------ | ------------------------ | -------------- |
-| POST   | `/projects`              | Create project |
-| GET    | `/projects`              | List projects  |
-| GET    | `/projects/{project_id}` | Get project    |
-| PATCH  | `/projects/{project_id}` | Update project |
-| DELETE | `/projects/{project_id}` | Delete project |
+| Method | Endpoint                 | Purpose                      |
+| ------ | ------------------------ | ---------------------------- |
+| GET    | `/health`                | Service health check         |
+| POST   | `/auth/register`         | Register user and issue JWT  |
+| POST   | `/auth/login`            | Authenticate user and issue JWT |
+| GET    | `/auth/me`               | Get current user profile     |
+| POST   | `/projects`              | Create project               |
+| GET    | `/projects`              | List projects                |
+| GET    | `/projects/{project_id}` | Get project                  |
+| PATCH  | `/projects/{project_id}` | Update project               |
+| DELETE | `/projects/{project_id}` | Delete project               |
 
 Create project request:
 
@@ -541,17 +576,23 @@ Create project request:
 | `name`        | String           |
 | `description` | String, optional |
 
-### **7.2 Task endpoints**
+### **7.2 Task and approval endpoints**
 
-| Method | Endpoint                       | Purpose                          |
-| ------ | ------------------------------ | -------------------------------- |
-| POST   | `/projects/{project_id}/tasks` | Create and queue task            |
-| GET    | `/tasks/{task_id}`             | Get task status                  |
-| POST   | `/tasks/{task_id}/cancel`      | Cancel task                      |
-| POST   | `/tasks/{task_id}/retry`       | Retry failed task                |
-| GET    | `/tasks/{task_id}/events`      | Retrieve event history           |
-| GET    | `/tasks/{task_id}/agents`      | Retrieve agent execution history |
-| GET    | `/tasks/{task_id}/artifacts`   | Retrieve generated artifacts     |
+`POST /projects/{project_id}/tasks` is the single task creation and queueing endpoint; no duplicate `/tasks/{task_id}/execute` endpoint is exposed.
+
+| Method | Endpoint                                         | Purpose                            |
+| ------ | ------------------------------------------------ | ---------------------------------- |
+| POST   | `/projects/{project_id}/tasks`                   | Create and queue task              |
+| GET    | `/projects/{project_id}/tasks`                   | List tasks for a project           |
+| GET    | `/tasks/{task_id}`                               | Get task status                    |
+| POST   | `/tasks/{task_id}/cancel`                        | Cancel task                        |
+| POST   | `/tasks/{task_id}/retry`                         | Retry failed task from checkpoint  |
+| GET    | `/tasks/{task_id}/events`                        | Retrieve event history             |
+| GET    | `/tasks/{task_id}/agents`                        | Retrieve agent execution history   |
+| GET    | `/tasks/{task_id}/approvals`                     | List approval requests             |
+| POST   | `/tasks/{task_id}/approvals/{approval_id}`       | Approve or reject sensitive action |
+| GET    | `/tasks/{task_id}/artifacts`                     | Retrieve generated artifacts       |
+| GET    | `/tasks/{task_id}/artifacts/{artifact_id}/download` | Download artifact file          |
 
 Create task request:
 
@@ -562,18 +603,23 @@ Create task request:
 
 Create task response:
 
-| Field        | Type          |
-| ------------ | ------------- |
-| `task_id`    | UUID          |
-| `project_id` | UUID          |
-| `status`     | String        |
-| `created_at` | ISO timestamp |
+| Field               | Type             |
+| ------------------- | ---------------- |
+| `task_id`           | UUID             |
+| `project_id`        | UUID             |
+| `status`            | String (`QUEUED`) |
+| `requirement`       | String           |
+| `model_preference`  | String, optional |
+| `retry_count`       | Integer          |
+| `debug_cycle_count` | Integer          |
+| `error_message`     | String, optional |
+| `created_at`        | ISO timestamp    |
+| `updated_at`        | ISO timestamp    |
 
-### **7.3 Execution endpoints**
+### **7.3 Execution logs, tests, and file endpoints**
 
 | Method | Endpoint                               | Purpose                 |
 | ------ | -------------------------------------- | ----------------------- |
-| POST   | `/tasks/{task_id}/execute`             | Request execution       |
 | GET    | `/tasks/{task_id}/logs`                | Retrieve execution logs |
 | GET    | `/tasks/{task_id}/tests`               | Retrieve test results   |
 | GET    | `/projects/{project_id}/files`         | List project files      |
@@ -606,11 +652,11 @@ Use appropriate HTTP status codes: 400, 401, 403, 404, 409, 422, and 500.
 
 Endpoint:
 
-`/ws/tasks/{task_id}`
+`/ws/tasks/{task_id}?token=<jwt_access_token>`
 
 The frontend connects after receiving a task ID from the REST API.
 
-The backend verifies project ownership before allowing subscription.
+The backend validates the JWT token and verifies project ownership before allowing subscription.
 
 ### **8.2 Event format**
 
@@ -636,10 +682,12 @@ Every event must follow the same envelope:
 | `agent.failed`          | Agent invocation failed    |
 | `llm.request_started`   | Model request started      |
 | `llm.response_received` | Model response received    |
-| `tool.started`          | Tool execution started     |
-| `tool.completed`        | Tool execution completed   |
-| `tool.failed`           | Tool execution failed      |
-| `execution.stdout`      | Standard output            |
+| `tool.started`          | Tool execution started        |
+| `tool.completed`        | Tool execution completed      |
+| `tool.failed`           | Tool execution failed         |
+| `approval.requested`    | Human approval requested      |
+| `approval.resolved`     | Human approval granted/denied |
+| `execution.stdout`      | Standard output               |
 | `execution.stderr`      | Standard error             |
 | `test.started`          | Testing started            |
 | `test.completed`        | Testing completed          |
@@ -738,6 +786,10 @@ flowchart TD
     C --> D[Validate workspace path]
     D --> E{Authorized?}
     E -->|No| F[Return denied]
+    E -->|Approval Required| G1[Create approval record and transition to AWAITING_APPROVAL]
+    G1 --> G2{Approved by user?}
+    G2 -->|No| F
+    G2 -->|Yes| G[Execute tool]
     E -->|Yes| G[Execute tool]
     G --> H[Capture output]
     H --> I[Persist tool result]
@@ -762,11 +814,10 @@ Commands must pass an allowlist and policy validation.
 Initial permitted commands may include:
 
 - `python`
-- `pip`
 - `pytest`
-- `npm`
-- `npx`
 - `node`
+- `npx` (offline local binaries only)
+- `pip` / `npm` restricted to offline cache / pre-installed packages (`--no-index` / `--offline`)
 
 This is not permission to execute arbitrary arguments or arbitrary scripts outside the workspace.
 
@@ -776,10 +827,10 @@ Additional restrictions:
 - No privileged Docker containers.
 - No host filesystem mounts other than explicitly assigned workspace directories.
 - No Docker socket access from the container.
-- No unrestricted network access.
+- No unrestricted network access (`network_mode="none"` enforced during execution; dependencies are prebuilt in the sandbox Docker image).
 - Enforce execution timeouts and resource limits.
 
-Dependency installation and network access should require an explicit policy decision. Destructive operations and external network access should be approval-gated where appropriate.
+Potentially destructive operations and policy exceptions require an explicit backend approval decision (`AWAITING_APPROVAL`).
 
 ## **10. Docker execution architecture**
 
@@ -810,9 +861,9 @@ flowchart TD
 ### **10.2 Container lifecycle**
 
 1. Create or retrieve project workspace.
-2. Create container from approved base image.
+2. Create container from prebuilt approved DEEPSLATE sandbox image (`DOCKER_SANDBOX_IMAGE`) containing required Python/Node dependencies.
 3. Mount only the assigned workspace.
-4. Apply CPU, memory and execution-time limits.
+4. Apply CPU, memory, `network_mode="none"`, and execution-time limits.
 5. Execute approved commands.
 6. Capture stdout, stderr and exit code.
 7. Persist execution results.
@@ -825,15 +876,15 @@ For the MVP, a container can be reused for sequential commands within one task, 
 
 These are starting defaults, not final production capacity guarantees.
 
-| Resource          | Initial limit       |
-| ----------------- | ------------------- |
-| CPU               | 2 cores             |
-| RAM               | 2 GB                |
-| Execution timeout | 120 seconds         |
-| Workspace         | 500 MB              |
-| Processes         | Restricted          |
-| Privileges        | Non-root            |
-| Network           | Disabled by default |
+| Resource          | Initial limit                      |
+| ----------------- | ---------------------------------- |
+| CPU               | 2 cores                            |
+| RAM               | 2 GB                               |
+| Execution timeout | 120 seconds                        |
+| Workspace         | 500 MB                             |
+| Processes         | Restricted                         |
+| Privileges        | Non-root                           |
+| Network           | Disabled (`network_mode="none"`)   |
 
 ### **10.4 Workspace structure**
 
@@ -898,11 +949,12 @@ Tool permissions must be checked server-side, regardless of what the agent reque
 
 ### **11.3 Essential security requirements**
 
-- API keys stored in environment variables.
-- Passwords hashed using a suitable password hashing algorithm.
-- User authorization checked on every project and task endpoint.
+- Standardized environment variables for API keys, JWT signing secrets, and CORS allowed origins.
+- Mandatory JWT Bearer authentication from Phase 1 (no `AUTH_DISABLED` bypass).
+- Passwords hashed using `bcrypt` or `argon2`.
+- User authorization checked on every project and task endpoint (including WebSocket subscriptions).
 - Workspace isolation between projects.
-- Docker containers run as non-root.
+- Docker containers run as non-root with `network_mode="none"` and prebuilt dependency images.
 - No privileged containers.
 - No unrestricted shell execution.
 - No Docker socket exposure.
@@ -911,18 +963,17 @@ Tool permissions must be checked server-side, regardless of what the agent reque
 - Execution timeouts.
 - Resource quotas.
 - Sanitized execution logs.
-- Audit records for tool calls.
+- Audit records for tool calls and approval decisions.
 
 ### **11.4 Human approval**
 
-The initial MVP should support approval gates for:
+The initial MVP supports explicit backend approval gates (`AWAITING_APPROVAL` task state, `approvals` table, REST approval endpoints, and `approval.requested` / `approval.resolved` WebSocket events) for:
 
-- External network access.
-- Potentially destructive file operations.
+- Potentially destructive file operations (e.g., deleting non-empty source files or bulk deletes).
 - Operations outside the normal workspace policy.
 - Additional permissions requested by agents.
 
-Approval must be granted through the backend, never inferred from an LLM response.
+Unrestricted network access remains disabled during execution in the MVP via prebuilt Docker images (`network_mode="none"`). Approval must always be granted through the backend API, never inferred from an LLM response.
 
 ## **12. Integration dependencies between developers**
 
@@ -997,65 +1048,60 @@ All shared interfaces must be documented in the repository before implementation
 
 ## **13. Initial repository structure**
 
-The following is the recommended repository structure.
+The repository layout aligns all four modules around a single modular monolith:
 
 ```
 DEEPSLATE/
 │
 ├── backend/
-│   ├── app/
-│   │   ├── main.py
-│   │   ├── config.py
-│   │   │
-│   │   ├── api/
-│   │   │   ├── projects.py
-│   │   │   ├── tasks.py
-│   │   │   ├── files.py
-│   │   │   └── artifacts.py
-│   │   │
-│   │   ├── database/
-│   │   │   ├── models.py
-│   │   │   ├── database.py
-│   │   │   └── repositories.py
-│   │   │
-│   │   ├── orchestrator/
-│   │   ├── agents/
-│   │   ├── llm_gateway/
-│   │   ├── tool_registry/
-│   │   ├── execution/
-│   │   ├── websocket/
-│   │   ├── services/
-│   │   └── schemas/
+│   ├── main.py                  # FastAPI app, CORS, lifespan & in-process asyncio worker
+│   ├── config.py                # Standardized env & CORS settings
+│   ├── schemas/                 # Shared Pydantic models (from API_CONTRACTS.md)
 │   │
-│   ├── tests/
-│   ├── requirements.txt
-│   └── Dockerfile
+│   ├── api/                     # Aman: REST + WebSocket endpoints
+│   │   ├── auth.py
+│   │   ├── projects.py
+│   │   ├── tasks.py
+│   │   ├── approvals.py
+│   │   ├── files.py
+│   │   └── ws.py
+│   │
+│   ├── database/                # Aman: SQLAlchemy models, session, repositories
+│   │   ├── models.py
+│   │   ├── database.py
+│   │   └── repositories.py
+│   │
+│   ├── agents/                  # Kartik: Planner, Architect, Developer, Tester, Debugger, Reviewer
+│   ├── llm/                     # Kartik: LiteLLM gateway + provider structured output adapters
+│   ├── tools/                   # Kartik + Amrit: Tool registry, permission matrix, tool schemas
+│   └── services/                # Kartik + Aman: Orchestrator state machine, worker, event manager
 │
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   ├── pages/
-│   │   ├── hooks/
-│   │   ├── services/
-│   │   ├── contexts/
-│   │   └── App.jsx
-│   ├── package.json
-│   └── vite.config.js
-│
-├── execution/
+├── docker/                      # Amrit: Prebuilt sandbox Dockerfiles & Docker execution engine
+│   ├── Dockerfile               # Prebuilt sandbox image with Python/Node dependencies
 │   ├── docker_manager.py
 │   ├── filesystem.py
 │   ├── command_executor.py
 │   ├── test_runner.py
 │   └── log_collector.py
 │
-├── workspaces/
+├── frontend/                    # Aditya: React + Vite + Tailwind UI
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── hooks/
+│   │   ├── services/
+│   │   ├── types/
+│   │   ├── contexts/
+│   │   └── App.jsx
+│   ├── package.json
+│   └── vite.config.js
+│
+├── tests/                       # Cross-module unit and integration tests
+├── workspaces/                  # Isolated per-project workspace directories
 │
 ├── docs/
 │   ├── ARCHITECTURE.md
-│   ├── API.md
-│   ├── AGENT_PROTOCOL.md
-│   └── DATABASE.md
+│   └── API_CONTRACTS.md
 │
 ├── .env.example
 ├── .gitignore
@@ -1063,7 +1109,7 @@ DEEPSLATE/
 └── README.md
 ```
 
-The execution modules can initially be imported by the backend worker rather than deployed as a separate service.
+The `docker/` execution modules are imported directly by the backend in-process worker rather than deployed as a separate microservice.
 
 ## **14. Phased implementation roadmap**
 
@@ -1156,9 +1202,9 @@ Priority: High
 **Goal:** Deliver a complete user-facing product.
 
 - WebSocket activity streaming.
-- Task recovery after restart.
-- Model fallback.
-- Error handling.
+- Startup sweep marking interrupted active tasks `FAILED` with explicit user retry from preserved checkpoints.
+- Model fallback and structured output validation retries.
+- Error handling and approval resolution flows.
 - Container cleanup.
 - Artifact packaging.
 - End-to-end testing.
@@ -1226,22 +1272,23 @@ Users can retrieve generated project files.
 
 The following decisions are binding for the initial MVP unless the entire team agrees to change them.
 
-| Decision               | Final choice                          |
-| ---------------------- | ------------------------------------- |
-| Architecture           | Modular monolith                      |
-| Agent coordination     | Custom Python orchestrator            |
-| Agent communication    | Shared context and structured outputs |
-| Model integration      | LiteLLM-based gateway                 |
-| Database               | SQLite                                |
-| Persistence            | SQLAlchemy                            |
-| Task management        | Persistent database-backed queue      |
-| Background execution   | Dedicated worker                      |
-| Execution isolation    | Docker                                |
-| Agent tool access      | Validated tool registry               |
-| Frontend communication | REST + WebSockets                     |
-| Event history          | Persistent event log                  |
-| Workspace              | Isolated project directories          |
-| Deployment             | Single-server deployment              |
+| Decision               | Final choice                                                     |
+| ---------------------- | ---------------------------------------------------------------- |
+| Architecture           | Modular monolith                                                 |
+| Authentication         | Mandatory JWT Bearer auth from Phase 1                           |
+| Agent coordination     | Custom Python orchestrator                                       |
+| Agent communication    | Shared context and structured outputs                            |
+| Model integration      | LiteLLM + provider structured output adapters + Pydantic retries |
+| Database               | SQLite (`approvals` added; logs/tests in existing tables)        |
+| Persistence            | SQLAlchemy                                                       |
+| Task management        | Persistent database-backed queue (`POST /projects/{id}/tasks`)   |
+| Background execution   | In-process `asyncio` worker; interrupted tasks `FAILED` on restart for explicit retry |
+| Execution isolation    | Prebuilt Docker images with `network_mode="none"`                |
+| Agent tool access      | Validated tool registry + `AWAITING_APPROVAL` human gates        |
+| Frontend communication | REST + WebSockets (standardized env & CORS config)               |
+| Event history          | Persistent event log                                             |
+| Workspace              | Isolated project directories                                     |
+| Deployment             | Single-server deployment                                         |
 
 ### **16.1 What we are deliberately NOT building**
 
