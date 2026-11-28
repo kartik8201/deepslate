@@ -1,14 +1,16 @@
 """Task Management REST API routes."""
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.deps import get_current_user_id
 from backend.api.errors import AppError
-from backend.api.routes.projects import _ensure_project_access, get_current_user_id
+from backend.api.routes.projects import _ensure_project_access
 from backend.database.database import get_db
 from backend.database.models import Task
 from backend.schemas.common import ApiErrorResponse, ApiSuccessResponse, TaskStatus
@@ -33,6 +35,35 @@ class CancelTaskData(BaseModel):
     task_id: UUID
     status: TaskStatus
     updated_at: datetime
+
+
+class RetryTaskData(BaseModel):
+    """Task retry payload per API_CONTRACTS.md Section 5.4."""
+
+    task_id: UUID
+    status: TaskStatus
+    retry_count: int
+    debug_cycle_count: int
+    updated_at: datetime
+
+
+class TaskEventEnvelope(BaseModel):
+    """Single task event entry per API_CONTRACTS.md Section 5.4 events response."""
+
+    event_id: str
+    task_id: str
+    sequence: int
+    type: str
+    timestamp: datetime
+    data: Any
+
+
+class TaskEventsData(BaseModel):
+    """Task events list payload per API_CONTRACTS.md Section 5.4."""
+
+    task_id: str
+    events: list[TaskEventEnvelope]
+    last_sequence: int
 
 
 def _ensure_task_access(task: Task | None, task_id: str, user_id: str) -> Task:
@@ -208,4 +239,93 @@ async def cancel_task_endpoint(
             updated_at=cancelled.updated_at,
         ),
         message="Task cancellation requested",
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/retry",
+    response_model=ApiSuccessResponse[RetryTaskData],
+    responses={
+        403: {"model": ApiErrorResponse},
+        404: {"model": ApiErrorResponse},
+        409: {"model": ApiErrorResponse},
+    },
+    status_code=status.HTTP_200_OK,
+    summary="Retry a failed task",
+)
+async def retry_task_endpoint(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user_id: str = Depends(get_current_user_id),
+) -> ApiSuccessResponse[RetryTaskData]:
+    """Re-queue a FAILED task to QUEUED, resetting retry and debug counters."""
+    task = await task_service.get_task_by_id(db, task_id)
+    owned_task = _ensure_task_access(task, task_id, current_user_id)
+    retried = await task_service.retry_task(db, owned_task)
+    return ApiSuccessResponse(
+        data=RetryTaskData(
+            task_id=UUID(retried.id),
+            status=TaskStatus(retried.status),
+            retry_count=retried.retry_count,
+            debug_cycle_count=retried.debug_cycle_count,
+            updated_at=retried.updated_at,
+        ),
+        message="Task re-queued for execution",
+    )
+
+
+@router.get(
+    "/tasks/{task_id}/events",
+    response_model=ApiSuccessResponse[TaskEventsData],
+    responses={
+        403: {"model": ApiErrorResponse},
+        404: {"model": ApiErrorResponse},
+    },
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve task activity event history",
+)
+async def get_task_events_endpoint(
+    task_id: str,
+    after_sequence: int = Query(
+        default=0,
+        ge=0,
+        description="Return events with sequence greater than this value.",
+    ),
+    limit: int = Query(
+        default=100,
+        ge=1,
+        le=500,
+        description="Maximum number of events to return (max 500).",
+    ),
+    db: AsyncSession = Depends(get_db),
+    current_user_id: str = Depends(get_current_user_id),
+) -> ApiSuccessResponse[TaskEventsData]:
+    """Return persistent task event history in ascending sequence order."""
+    task = await task_service.get_task_by_id(db, task_id)
+    _ensure_task_access(task, task_id, current_user_id)
+
+    events, last_sequence = await task_service.get_task_events(
+        db,
+        task_id,
+        after_sequence=after_sequence,
+        limit=limit,
+    )
+    envelopes = [
+        TaskEventEnvelope(
+            event_id=e.id,
+            task_id=e.task_id,
+            sequence=e.sequence,
+            type=e.event_type,
+            timestamp=e.created_at,
+            data=e.payload,
+        )
+        for e in events
+    ]
+    return ApiSuccessResponse(
+        data=TaskEventsData(
+            task_id=task_id,
+            events=envelopes,
+            last_sequence=last_sequence,
+        ),
+        message="Task events retrieved",
     )

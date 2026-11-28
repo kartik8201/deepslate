@@ -165,6 +165,67 @@ async def create_task(
     return task
 
 
+async def retry_task(db: AsyncSession, task: Task) -> Task:
+    """Re-queue a FAILED task to QUEUED, resetting retry and debug counters.
+
+    Per API_CONTRACTS.md Section 3.3 and Section 5.4 (POST /retry).
+    Raises AppError 409 if the task is not in FAILED status.
+    """
+    validate_status_transition(task.status, TaskStatus.QUEUED)
+
+    previous_status = task.status
+    task.status = TaskStatus.QUEUED.value
+    task.retry_count = 0
+    task.debug_cycle_count = 0
+    task.error_message = None
+    task.updated_at = utc_now()
+
+    await record_task_event(
+        db,
+        task.id,
+        EventType.TASK_STATUS_CHANGED,
+        {
+            "previous_status": previous_status,
+            "new_status": TaskStatus.QUEUED.value,
+            "reason": "User retry request",
+        },
+    )
+
+    await db.commit()
+    await db.refresh(task)
+    return task
+
+
+async def get_task_events(
+    db: AsyncSession,
+    task_id: str,
+    *,
+    after_sequence: int = 0,
+    limit: int = 100,
+) -> tuple[list["TaskEvent"], int]:
+    """Return paginated TaskEvents for a task in ascending sequence order.
+
+    Returns (events, last_sequence) where last_sequence is the highest
+    sequence number among ALL events for the task (not just the page).
+    """
+    from sqlalchemy import func
+
+    # Get the global max sequence for pagination metadata
+    max_seq_stmt = select(func.coalesce(func.max(TaskEvent.sequence), 0)).where(
+        TaskEvent.task_id == task_id
+    )
+    last_sequence = int((await db.execute(max_seq_stmt)).scalar_one())
+
+    stmt = (
+        select(TaskEvent)
+        .where(TaskEvent.task_id == task_id, TaskEvent.sequence > after_sequence)
+        .order_by(TaskEvent.sequence.asc())
+        .limit(limit)
+    )
+    events = list((await db.execute(stmt)).scalars().all())
+    return events, last_sequence
+
+
 async def list_tasks(
     db: AsyncSession,
     *,
@@ -248,3 +309,64 @@ async def cancel_task(
     await db.commit()
     await db.refresh(task)
     return task
+
+
+async def retry_task(db: AsyncSession, task: Task) -> Task:
+    """Re-queue a FAILED task to QUEUED, resetting retry and debug counters.
+
+    Per API_CONTRACTS.md Section 3.3 and Section 5.4 (POST /retry).
+    Raises AppError 409 if the task is not in FAILED status.
+    """
+    validate_status_transition(task.status, TaskStatus.QUEUED)
+
+    previous_status = task.status
+    task.status = TaskStatus.QUEUED.value
+    task.retry_count = 0
+    task.debug_cycle_count = 0
+    task.error_message = None
+    task.updated_at = utc_now()
+
+    await record_task_event(
+        db,
+        task.id,
+        EventType.TASK_STATUS_CHANGED,
+        {
+            "previous_status": previous_status,
+            "new_status": TaskStatus.QUEUED.value,
+            "reason": "User retry request",
+        },
+    )
+
+    await db.commit()
+    await db.refresh(task)
+    return task
+
+
+async def get_task_events(
+    db: AsyncSession,
+    task_id: str,
+    *,
+    after_sequence: int = 0,
+    limit: int = 100,
+) -> tuple[list["TaskEvent"], int]:
+    """Return paginated TaskEvents for a task in ascending sequence order.
+
+    Returns (events, last_sequence) where last_sequence is the highest
+    sequence number among ALL events for the task (not just the page).
+    """
+    from sqlalchemy import func
+
+    # Get the global max sequence for pagination metadata
+    max_seq_stmt = select(func.coalesce(func.max(TaskEvent.sequence), 0)).where(
+        TaskEvent.task_id == task_id
+    )
+    last_sequence = int((await db.execute(max_seq_stmt)).scalar_one())
+
+    stmt = (
+        select(TaskEvent)
+        .where(TaskEvent.task_id == task_id, TaskEvent.sequence > after_sequence)
+        .order_by(TaskEvent.sequence.asc())
+        .limit(limit)
+    )
+    events = list((await db.execute(stmt)).scalars().all())
+    return events, last_sequence

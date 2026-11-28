@@ -4,13 +4,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.deps import get_current_user_id
 from backend.api.errors import AppError
 from backend.config import Settings, get_settings
 from backend.database.database import get_db
-from backend.database.models import User
 from backend.schemas.common import ApiErrorResponse, ApiSuccessResponse
 from backend.schemas.project import (
     CreateProjectRequest,
@@ -18,9 +17,6 @@ from backend.schemas.project import (
     UpdateProjectRequest,
 )
 from backend.services import project_service
-
-DEFAULT_DEV_USER_ID = "00000000-0000-4000-8000-000000000001"
-DEFAULT_DEV_USER_EMAIL = "dev@deepslate.local"
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -38,27 +34,6 @@ class DeletedProjectData(BaseModel):
     """Project deletion payload per API_CONTRACTS.md Section 5.3."""
 
     deleted_project_id: UUID
-
-
-async def get_current_user_id(db: AsyncSession = Depends(get_db)) -> str:
-    """Resolve current authenticated user ID.
-
-    Temporary Phase 1 integration stub until /api/v1/auth JWT dependency is
-    wired in: ensures a default user row exists so SQLite foreign key
-    constraints on projects.user_id are satisfied.
-    """
-    stmt = select(User.id).where(User.id == DEFAULT_DEV_USER_ID)
-    existing_id = (await db.execute(stmt)).scalar_one_or_none()
-    if existing_id is None:
-        db.add(
-            User(
-                id=DEFAULT_DEV_USER_ID,
-                email=DEFAULT_DEV_USER_EMAIL,
-                password_hash="!integration-placeholder-hash",
-            )
-        )
-        await db.commit()
-    return DEFAULT_DEV_USER_ID
 
 
 def _validate_non_blank_name(name: str) -> None:

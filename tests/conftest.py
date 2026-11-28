@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Ensure required env var exists before importing backend.main during test discovery
@@ -42,3 +43,22 @@ async def db_session(test_settings: Settings) -> AsyncGenerator[AsyncSession, No
             yield session
     finally:
         await close_db()
+
+
+async def register_and_get_token(
+    client: AsyncClient,
+    email: str = "test@deepslate.dev",
+    password: str = "TestPassword123!",
+) -> str:
+    """Register a user and return the Bearer token for use in Authorization headers."""
+    resp = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password},
+    )
+    assert resp.status_code == 201, f"Registration failed: {resp.text}"
+    return resp.json()["data"]["access_token"]
+
+
+def auth_header(token: str) -> dict[str, str]:
+    """Return an Authorization header dict for the given token."""
+    return {"Authorization": f"Bearer {token}"}

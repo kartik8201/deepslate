@@ -8,12 +8,13 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.routes.projects import get_current_user_id
+from backend.api.deps import get_current_user_id
 from backend.config import Settings
 from backend.database.models import User, new_uuid
 from backend.main import create_app
 from backend.schemas.project import CreateProjectRequest, UpdateProjectRequest
 from backend.services import project_service
+from tests.conftest import auth_header, register_and_get_token
 
 
 # --- Unit tests ---
@@ -103,9 +104,13 @@ async def test_create_list_get_and_patch_project_endpoints(
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            token = await register_and_get_token(client)
+            headers = auth_header(token)
+
             first_resp = await client.post(
                 "/api/v1/projects",
                 json={"name": "Alpha Project", "description": "First workspace"},
+                headers=headers,
             )
             assert first_resp.status_code == 201
             first_body = first_resp.json()
@@ -123,6 +128,7 @@ async def test_create_list_get_and_patch_project_endpoints(
             second_resp = await client.post(
                 "/api/v1/projects",
                 json={"name": "Beta Project"},
+                headers=headers,
             )
             assert second_resp.status_code == 201
             second = second_resp.json()["data"]
@@ -130,7 +136,7 @@ async def test_create_list_get_and_patch_project_endpoints(
             assert second["workspace_id"] != first["workspace_id"]
             assert second["description"] is None
 
-            list_resp = await client.get("/api/v1/projects")
+            list_resp = await client.get("/api/v1/projects", headers=headers)
             assert list_resp.status_code == 200
             list_body = list_resp.json()
             assert list_body["success"] is True
@@ -142,7 +148,9 @@ async def test_create_list_get_and_patch_project_endpoints(
             assert len(data["items"]) == 2
             assert {item["id"] for item in data["items"]} == {first["id"], second["id"]}
 
-            paginated_resp = await client.get("/api/v1/projects?limit=1&offset=1")
+            paginated_resp = await client.get(
+                "/api/v1/projects?limit=1&offset=1", headers=headers
+            )
             assert paginated_resp.status_code == 200
             paginated_data = paginated_resp.json()["data"]
             assert paginated_data["total"] == 2
@@ -150,7 +158,9 @@ async def test_create_list_get_and_patch_project_endpoints(
             assert paginated_data["offset"] == 1
             assert len(paginated_data["items"]) == 1
 
-            detail_resp = await client.get(f"/api/v1/projects/{first['id']}")
+            detail_resp = await client.get(
+                f"/api/v1/projects/{first['id']}", headers=headers
+            )
             assert detail_resp.status_code == 200
             detail_body = detail_resp.json()
             assert detail_body["success"] is True
@@ -160,6 +170,7 @@ async def test_create_list_get_and_patch_project_endpoints(
             patch_resp = await client.patch(
                 f"/api/v1/projects/{first['id']}",
                 json={"name": "Alpha Project v2", "description": "Updated workspace"},
+                headers=headers,
             )
             assert patch_resp.status_code == 200
             patch_body = patch_resp.json()
@@ -177,23 +188,34 @@ async def test_project_endpoint_validation_and_not_found(
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-            missing_name = await client.post("/api/v1/projects", json={})
+            token = await register_and_get_token(client, email="val@deepslate.dev")
+            headers = auth_header(token)
+
+            missing_name = await client.post(
+                "/api/v1/projects", json={}, headers=headers
+            )
             assert missing_name.status_code == 422
             assert missing_name.json()["error"]["code"] == "VALIDATION_ERROR"
 
-            blank_name = await client.post("/api/v1/projects", json={"name": "   "})
+            blank_name = await client.post(
+                "/api/v1/projects", json={"name": "   "}, headers=headers
+            )
             assert blank_name.status_code == 422
             assert blank_name.json()["error"]["code"] == "VALIDATION_ERROR"
 
             too_long_name = await client.post(
-                "/api/v1/projects", json={"name": "a" * 121}
+                "/api/v1/projects", json={"name": "a" * 121}, headers=headers
             )
             assert too_long_name.status_code == 422
 
-            bad_pagination = await client.get("/api/v1/projects?offset=-1&limit=101")
+            bad_pagination = await client.get(
+                "/api/v1/projects?offset=-1&limit=101", headers=headers
+            )
             assert bad_pagination.status_code == 422
 
-            not_found = await client.get("/api/v1/projects/non-existent-id")
+            not_found = await client.get(
+                "/api/v1/projects/non-existent-id", headers=headers
+            )
             assert not_found.status_code == 404
             err_body = not_found.json()
             assert err_body["success"] is False
@@ -206,6 +228,7 @@ async def test_project_endpoint_validation_and_not_found(
             patch_not_found = await client.patch(
                 "/api/v1/projects/non-existent-id",
                 json={"name": "Valid Name"},
+                headers=headers,
             )
             assert patch_not_found.status_code == 404
             assert patch_not_found.json()["error"]["code"] == "NOT_FOUND"
@@ -214,12 +237,16 @@ async def test_project_endpoint_validation_and_not_found(
 async def test_projects_persist_across_app_restart(test_settings: Settings) -> None:
     """Verify created projects persist after shutting down and recreating the app."""
     app_before = create_app(test_settings)
+    created_project = None
     async with app_before.router.lifespan_context(app_before):
         transport = ASGITransport(app=app_before)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            token = await register_and_get_token(client, email="restart@deepslate.dev")
+            headers = auth_header(token)
             create_resp = await client.post(
                 "/api/v1/projects",
                 json={"name": "Persistent Project", "description": "Survives restart"},
+                headers=headers,
             )
             assert create_resp.status_code == 201
             created_project = create_resp.json()["data"]
@@ -228,13 +255,24 @@ async def test_projects_persist_across_app_restart(test_settings: Settings) -> N
     async with app_after.router.lifespan_context(app_after):
         transport = ASGITransport(app=app_after)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-            list_resp = await client.get("/api/v1/projects")
+            # Login to get a new token (same user, same DB)
+            login_resp = await client.post(
+                "/api/v1/auth/login",
+                json={"email": "restart@deepslate.dev", "password": "TestPassword123!"},
+            )
+            assert login_resp.status_code == 200
+            token2 = login_resp.json()["data"]["access_token"]
+            headers2 = auth_header(token2)
+
+            list_resp = await client.get("/api/v1/projects", headers=headers2)
             assert list_resp.status_code == 200
             data = list_resp.json()["data"]
             assert data["total"] == 1
             assert data["items"][0]["id"] == created_project["id"]
 
-            detail_resp = await client.get(f"/api/v1/projects/{created_project['id']}")
+            detail_resp = await client.get(
+                f"/api/v1/projects/{created_project['id']}", headers=headers2
+            )
             assert detail_resp.status_code == 200
             assert detail_resp.json()["data"]["name"] == "Persistent Project"
             assert detail_resp.json()["data"]["description"] == "Survives restart"
@@ -305,11 +343,18 @@ async def test_delete_project_endpoint_and_isolation(
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            token = await register_and_get_token(client, email="del@deepslate.dev")
+            headers = auth_header(token)
+
             p1 = (
-                await client.post("/api/v1/projects", json={"name": "Delete Me"})
+                await client.post(
+                    "/api/v1/projects", json={"name": "Delete Me"}, headers=headers
+                )
             ).json()["data"]
             p2 = (
-                await client.post("/api/v1/projects", json={"name": "Keep Me"})
+                await client.post(
+                    "/api/v1/projects", json={"name": "Keep Me"}, headers=headers
+                )
             ).json()["data"]
 
             ws1 = test_settings.workspaces_dir / p1["workspace_id"]
@@ -317,7 +362,9 @@ async def test_delete_project_endpoint_and_isolation(
             (ws1 / "temp.py").write_text("print(1)", encoding="utf-8")
             (ws2 / "keep.py").write_text("print(2)", encoding="utf-8")
 
-            del_resp = await client.delete(f"/api/v1/projects/{p1['id']}")
+            del_resp = await client.delete(
+                f"/api/v1/projects/{p1['id']}", headers=headers
+            )
             assert del_resp.status_code == 200
             assert del_resp.json() == {
                 "success": True,
@@ -327,20 +374,26 @@ async def test_delete_project_endpoint_and_isolation(
             assert not ws1.exists()
 
             # Deleted project returns 404 on subsequent GET and DELETE
-            get_deleted = await client.get(f"/api/v1/projects/{p1['id']}")
+            get_deleted = await client.get(
+                f"/api/v1/projects/{p1['id']}", headers=headers
+            )
             assert get_deleted.status_code == 404
             assert get_deleted.json()["error"]["code"] == "NOT_FOUND"
 
-            del_again = await client.delete(f"/api/v1/projects/{p1['id']}")
+            del_again = await client.delete(
+                f"/api/v1/projects/{p1['id']}", headers=headers
+            )
             assert del_again.status_code == 404
             assert del_again.json()["error"]["code"] == "NOT_FOUND"
 
-            del_missing = await client.delete("/api/v1/projects/non-existent-id")
+            del_missing = await client.delete(
+                "/api/v1/projects/non-existent-id", headers=headers
+            )
             assert del_missing.status_code == 404
             assert del_missing.json()["error"]["code"] == "NOT_FOUND"
 
             # Second project and workspace remain intact
-            get_kept = await client.get(f"/api/v1/projects/{p2['id']}")
+            get_kept = await client.get(f"/api/v1/projects/{p2['id']}", headers=headers)
             assert get_kept.status_code == 200
             assert (ws2 / "keep.py").read_text(encoding="utf-8") == "print(2)"
 
@@ -351,25 +404,35 @@ async def test_delete_project_enforces_ownership(test_settings: Settings) -> Non
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # Register owner and create a project
+            owner_token = await register_and_get_token(
+                client, email="owner2@deepslate.dev"
+            )
+            owner_headers = auth_header(owner_token)
             created = (
-                await client.post("/api/v1/projects", json={"name": "Owned Project"})
+                await client.post(
+                    "/api/v1/projects",
+                    json={"name": "Owned Project"},
+                    headers=owner_headers,
+                )
             ).json()["data"]
             ws_dir = test_settings.workspaces_dir / created["workspace_id"]
             assert ws_dir.is_dir()
 
-            other_user_id = new_uuid()
-            app.dependency_overrides[get_current_user_id] = lambda: other_user_id
-            try:
-                forbidden_resp = await client.delete(
-                    f"/api/v1/projects/{created['id']}"
-                )
-            finally:
-                app.dependency_overrides.pop(get_current_user_id, None)
-
+            # Register a different user and try to delete
+            other_token = await register_and_get_token(
+                client, email="other@deepslate.dev"
+            )
+            other_headers = auth_header(other_token)
+            forbidden_resp = await client.delete(
+                f"/api/v1/projects/{created['id']}", headers=other_headers
+            )
             assert forbidden_resp.status_code == 403
             assert forbidden_resp.json()["error"]["code"] == "FORBIDDEN"
 
             # Project and workspace must still exist for the real owner
-            owner_get = await client.get(f"/api/v1/projects/{created['id']}")
+            owner_get = await client.get(
+                f"/api/v1/projects/{created['id']}", headers=owner_headers
+            )
             assert owner_get.status_code == 200
             assert ws_dir.is_dir()
