@@ -153,7 +153,10 @@ from backend.tools.workspace_lifecycle import (
     WorkspaceInitializationError,
     WorkspaceLifecycleError,
     WorkspaceLifecycleManager,
+    WorkspaceLifecycleService,
+    WorkspaceShutdownResult,
     WorkspaceState,
+    WorkspaceStatusInfo,
     WorkspaceTaskCancelledError,
 )
 
@@ -293,9 +296,12 @@ __all__ = [
     "WorkspaceInitializationError",
     "WorkspaceLifecycleError",
     "WorkspaceLifecycleManager",
+    "WorkspaceLifecycleService",
     "WorkspaceNotFoundError",
     "WorkspacePermissionError",
+    "WorkspaceShutdownResult",
     "WorkspaceState",
+    "WorkspaceStatusInfo",
     "WorkspaceTaskCancelledError",
     "get_workspace_lock",
 ]
