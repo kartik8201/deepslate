@@ -1,5 +1,7 @@
 """Project Management REST API routes."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -30,6 +32,12 @@ class PaginatedProjectsData(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class DeletedProjectData(BaseModel):
+    """Project deletion payload per API_CONTRACTS.md Section 5.3."""
+
+    deleted_project_id: UUID
 
 
 async def get_current_user_id(db: AsyncSession = Depends(get_db)) -> str:
@@ -199,4 +207,31 @@ async def update_project_endpoint(
     return ApiSuccessResponse(
         data=ProjectResponse.model_validate(updated),
         message="Project updated",
+    )
+
+
+@router.delete(
+    "/{project_id}",
+    response_model=ApiSuccessResponse[DeletedProjectData],
+    responses={403: {"model": ApiErrorResponse}, 404: {"model": ApiErrorResponse}},
+    status_code=status.HTTP_200_OK,
+    summary="Delete a project and its workspace",
+)
+async def delete_project_endpoint(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user_id: str = Depends(get_current_user_id),
+    settings: Settings = Depends(get_settings),
+) -> ApiSuccessResponse[DeletedProjectData]:
+    """Delete a project, its cascaded DB records, and its workspace directory."""
+    project = await project_service.get_project_by_id(db, project_id)
+    owned = _ensure_project_access(project, project_id, current_user_id)
+    deleted_id = await project_service.delete_project(
+        db,
+        owned,
+        workspaces_dir=settings.workspaces_dir,
+    )
+    return ApiSuccessResponse(
+        data=DeletedProjectData(deleted_project_id=UUID(deleted_id)),
+        message="Project and workspace deleted",
     )

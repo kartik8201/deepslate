@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.routes.projects import get_current_user_id
 from backend.config import Settings
 from backend.database.models import User, new_uuid
 from backend.main import create_app
@@ -247,3 +248,128 @@ async def test_docs_endpoint_available(test_settings: Settings) -> None:
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             docs_resp = await client.get("/docs")
             assert docs_resp.status_code == 200
+
+
+async def test_project_service_delete_and_workspace_isolation(
+    db_session: AsyncSession, test_settings: Settings
+) -> None:
+    """Verify delete_project removes only the target project and its workspace."""
+    user = User(
+        id=new_uuid(),
+        email="owner@deepslate.dev",
+        password_hash="hashed-password-placeholder",
+    )
+    db_session.add(user)
+    await db_session.commit()
+
+    proj_a = await project_service.create_project(
+        db_session,
+        CreateProjectRequest(name="Project A"),
+        user_id=user.id,
+        workspaces_dir=test_settings.workspaces_dir,
+    )
+    proj_b = await project_service.create_project(
+        db_session,
+        CreateProjectRequest(name="Project B"),
+        user_id=user.id,
+        workspaces_dir=test_settings.workspaces_dir,
+    )
+
+    ws_a = test_settings.workspaces_dir / proj_a.workspace_id
+    ws_b = test_settings.workspaces_dir / proj_b.workspace_id
+    (ws_a / "a.txt").write_text("alpha", encoding="utf-8")
+    (ws_b / "b.txt").write_text("beta", encoding="utf-8")
+
+    deleted_id = await project_service.delete_project(
+        db_session, proj_a, workspaces_dir=test_settings.workspaces_dir
+    )
+    assert deleted_id == proj_a.id
+    assert await project_service.get_project_by_id(db_session, proj_a.id) is None
+    assert not ws_a.exists()
+
+    # Sibling project and its files must remain untouched
+    assert await project_service.get_project_by_id(db_session, proj_b.id) is not None
+    assert ws_b.is_dir()
+    assert (ws_b / "b.txt").read_text(encoding="utf-8") == "beta"
+
+    for bad_ws in ("", ".", "..", "../escape", "nested/path"):
+        with pytest.raises(ValueError):
+            project_service._delete_workspace_dir(test_settings.workspaces_dir, bad_ws)
+
+
+async def test_delete_project_endpoint_and_isolation(
+    test_settings: Settings,
+) -> None:
+    """Verify DELETE /api/v1/projects/{id} contract, 404 handling, and isolation."""
+    app = create_app(test_settings)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            p1 = (
+                await client.post("/api/v1/projects", json={"name": "Delete Me"})
+            ).json()["data"]
+            p2 = (
+                await client.post("/api/v1/projects", json={"name": "Keep Me"})
+            ).json()["data"]
+
+            ws1 = test_settings.workspaces_dir / p1["workspace_id"]
+            ws2 = test_settings.workspaces_dir / p2["workspace_id"]
+            (ws1 / "temp.py").write_text("print(1)", encoding="utf-8")
+            (ws2 / "keep.py").write_text("print(2)", encoding="utf-8")
+
+            del_resp = await client.delete(f"/api/v1/projects/{p1['id']}")
+            assert del_resp.status_code == 200
+            assert del_resp.json() == {
+                "success": True,
+                "data": {"deleted_project_id": p1["id"]},
+                "message": "Project and workspace deleted",
+            }
+            assert not ws1.exists()
+
+            # Deleted project returns 404 on subsequent GET and DELETE
+            get_deleted = await client.get(f"/api/v1/projects/{p1['id']}")
+            assert get_deleted.status_code == 404
+            assert get_deleted.json()["error"]["code"] == "NOT_FOUND"
+
+            del_again = await client.delete(f"/api/v1/projects/{p1['id']}")
+            assert del_again.status_code == 404
+            assert del_again.json()["error"]["code"] == "NOT_FOUND"
+
+            del_missing = await client.delete("/api/v1/projects/non-existent-id")
+            assert del_missing.status_code == 404
+            assert del_missing.json()["error"]["code"] == "NOT_FOUND"
+
+            # Second project and workspace remain intact
+            get_kept = await client.get(f"/api/v1/projects/{p2['id']}")
+            assert get_kept.status_code == 200
+            assert (ws2 / "keep.py").read_text(encoding="utf-8") == "print(2)"
+
+
+async def test_delete_project_enforces_ownership(test_settings: Settings) -> None:
+    """Verify a user cannot delete a project owned by another user."""
+    app = create_app(test_settings)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            created = (
+                await client.post("/api/v1/projects", json={"name": "Owned Project"})
+            ).json()["data"]
+            ws_dir = test_settings.workspaces_dir / created["workspace_id"]
+            assert ws_dir.is_dir()
+
+            other_user_id = new_uuid()
+            app.dependency_overrides[get_current_user_id] = lambda: other_user_id
+            try:
+                forbidden_resp = await client.delete(
+                    f"/api/v1/projects/{created['id']}"
+                )
+            finally:
+                app.dependency_overrides.pop(get_current_user_id, None)
+
+            assert forbidden_resp.status_code == 403
+            assert forbidden_resp.json()["error"]["code"] == "FORBIDDEN"
+
+            # Project and workspace must still exist for the real owner
+            owner_get = await client.get(f"/api/v1/projects/{created['id']}")
+            assert owner_get.status_code == 200
+            assert ws_dir.is_dir()

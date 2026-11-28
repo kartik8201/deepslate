@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.api.errors import register_exception_handlers
 from backend.api.health import router as health_router
 from backend.api.routes.projects import router as projects_router
+from backend.api.routes.tasks import router as tasks_router
 from backend.config import Settings, get_settings
 from backend.database.database import close_db, configure_database, init_db
 
@@ -49,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(application)
     application.include_router(health_router, prefix="/api/v1")
     application.include_router(projects_router, prefix="/api/v1")
+    application.include_router(tasks_router, prefix="/api/v1")
 
     return application
 

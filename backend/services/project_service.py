@@ -1,6 +1,7 @@
 """Project management service layer using canonical SQLAlchemy models."""
 
 from pathlib import Path
+import shutil
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,3 +91,41 @@ async def update_project(
     await db.commit()
     await db.refresh(project)
     return project
+
+
+def _delete_workspace_dir(workspaces_dir: Path, workspace_id: str) -> None:
+    """Safely remove only the target project's workspace directory."""
+    if not workspace_id or workspace_id in {".", ".."} or Path(workspace_id).name != workspace_id:
+        raise ValueError(f"Unsafe workspace_id: {workspace_id!r}")
+
+    workspaces_root = workspaces_dir.resolve()
+    raw_target = workspaces_root / workspace_id
+    if raw_target.is_symlink():
+        raw_target.unlink()
+        return
+
+    target_dir = raw_target.resolve()
+    if target_dir.parent != workspaces_root:
+        raise ValueError(f"Workspace path escapes root: {target_dir}")
+
+    if target_dir.exists() and target_dir.is_dir():
+        shutil.rmtree(target_dir)
+
+
+async def delete_project(
+    db: AsyncSession,
+    project: Project,
+    *,
+    workspaces_dir: Path | None = None,
+) -> str:
+    """Delete a project (cascading DB records) and its isolated workspace directory."""
+    deleted_id = project.id
+    workspace_id = project.workspace_id
+
+    await db.delete(project)
+    await db.commit()
+
+    if workspaces_dir is not None:
+        _delete_workspace_dir(workspaces_dir, workspace_id)
+
+    return deleted_id
