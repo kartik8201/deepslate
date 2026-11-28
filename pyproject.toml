@@ -14,6 +14,7 @@ dependencies = [
     "pwdlib[bcrypt]>=0.2.1,<1.0.0",
     "litellm>=1.55.0,<2.0.0",
     "PyJWT>=2.9.0,<3.0.0",
+    "docker>=7.1.0,<8.0.0",
 ]
 
 [project.optional-dependencies]
@@ -27,3 +28,6 @@ dev = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 pythonpath = ["."]
+markers = [
+    "integration: tests requiring a live Docker daemon",
+]

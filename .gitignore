@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.pytest-tmp/
 
 # Environment and secrets
 .env
@@ -22,6 +23,7 @@ dist/
 # Generated projects and data
 workspaces/*
 !workspaces/.gitkeep
+.docker-mount-test/
 
 *.db
 *.sqlite3

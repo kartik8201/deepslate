@@ -1,8 +1,10 @@
 """Pytest configuration and shared fixtures for Phase 1 backend tests."""
 
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
+import shutil
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -62,3 +64,30 @@ async def register_and_get_token(
 def auth_header(token: str) -> dict[str, str]:
     """Return an Authorization header dict for the given token."""
     return {"Authorization": f"Bearer {token}"}
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DOCKER_MOUNT_TEST_ROOT = REPO_ROOT / ".docker-mount-test"
+
+
+@pytest.fixture
+def docker_bind_workspaces_dir() -> Iterator[Path]:
+    """Provide a unique, repository-local workspaces directory for Docker bind mounts.
+
+    Uses ``<repo>/.docker-mount-test/run-<uuid>/workspaces`` instead of
+    Windows ``%TEMP%`` so Docker Desktop (WSL 2) can bind-mount project
+    workspaces reliably without host temp-folder permission errors.
+    """
+    DOCKER_MOUNT_TEST_ROOT.mkdir(parents=True, exist_ok=True)
+    run_dir = DOCKER_MOUNT_TEST_ROOT / f"run-{uuid4().hex}"
+    workspaces_dir = run_dir / "workspaces"
+    workspaces_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        yield workspaces_dir
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        try:
+            if DOCKER_MOUNT_TEST_ROOT.exists() and not any(DOCKER_MOUNT_TEST_ROOT.iterdir()):
+                DOCKER_MOUNT_TEST_ROOT.rmdir()
+        except OSError:
+            pass

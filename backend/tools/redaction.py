@@ -20,6 +20,7 @@ _SENSITIVE_KEY_PARTS = (
     "credential",
     "cookie",
     "session_id",
+    "database_url",
 )
 
 # Inline patterns commonly found in error strings or command/config payloads.
@@ -30,7 +31,7 @@ _INLINE_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,})\b"),
     # key=value or password: value
     re.compile(
-        r"((?:password|passwd|secret|token|api_key|apikey|authorization)\s*[=:]\s*)([^\s,;\"']+)",
+        r"((?:password|passwd|secret|token|api_key|apikey|authorization|database_url)\s*[=:]\s*)([^\s,;\"']+)",
         re.IGNORECASE,
     ),
 )
