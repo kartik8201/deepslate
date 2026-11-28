@@ -1,37 +1,4 @@
-<<<<<<< HEAD
 # Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.venv/
-venv/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# Environment & Secrets
-.env
-.env.local
-
-# Databases & Local Runtime
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-workspaces/*
-!workspaces/.gitkeep
-.docker-mount-test/
-
-# Frontend
-frontend/node_modules/
-frontend/dist/
-
-# IDE & OS
-.vscode/
-.idea/
-=======
-# Python generated files
 __pycache__/
 *.py[cod]
 *$py.class
@@ -50,18 +17,31 @@ venv/
 env/
 .Python
 
-# Local databases
-*.db
-*.sqlite
-*.sqlite3
-
-# Environment secrets
+# Environment & Secrets
 .env
 .env.*
 !.env.example
 
+# Databases & Local Runtime Storage
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+workspaces/*
+!workspaces/.gitkeep
+artifacts/*
+!artifacts/.gitkeep
+backups/*
+!backups/.gitkeep
+logs/*
+!logs/.gitkeep
+.docker-mount-test/
+
 # Pytest, coverage, and tool caches
 .pytest_cache/
+.pytest-tmp/
 .coverage
 .coverage.*
 coverage.xml
@@ -71,15 +51,14 @@ htmlcov/
 .tox/
 .nox/
 
-# IDE and editor files
-.vscode/
-.idea/
-
-# Node/frontend generated files
+# Frontend
+frontend/node_modules/
+frontend/dist/
 node_modules/
 .next/
 
-# Operating system files
->>>>>>> origin/feature/backend-api
+# IDE & OS
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
