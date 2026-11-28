@@ -14,20 +14,36 @@ from backend.api.routes.projects import router as projects_router
 from backend.api.routes.tasks import router as tasks_router
 from backend.config import Settings, get_settings
 from backend.database.database import close_db, configure_database, init_db
+from backend.services import task_service
+from backend.services.worker import OrchestratorProtocol, TaskWorker
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    orchestrator: OrchestratorProtocol | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         resolved_settings.workspaces_dir.mkdir(parents=True, exist_ok=True)
-        configure_database(resolved_settings.database_url)
+        _engine, session_factory = configure_database(resolved_settings.database_url)
         await init_db()
+        async with session_factory() as db:
+            await task_service.recover_interrupted_tasks(db)
+
+        worker = TaskWorker(
+            session_factory=session_factory,
+            orchestrator=orchestrator,
+        )
+        _app.state.task_worker = worker
+        worker.start()
         try:
             yield
         finally:
+            await worker.stop()
             await close_db()
 
     application = FastAPI(

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -94,6 +94,7 @@ def _ensure_task_access(task: Task | None, task_id: str, user_id: str) -> Task:
 async def create_project_task_endpoint(
     project_id: str,
     payload: CreateTaskRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user_id: str = Depends(get_current_user_id),
 ) -> ApiSuccessResponse[TaskResponse]:
@@ -101,6 +102,9 @@ async def create_project_task_endpoint(
     project = await project_service.get_project_by_id(db, project_id)
     owned_project = _ensure_project_access(project, project_id, current_user_id)
     task = await task_service.create_task(db, owned_project, payload)
+    worker = getattr(request.app.state, "task_worker", None)
+    if worker is not None:
+        worker.notify()
     return ApiSuccessResponse(
         data=TaskResponse.model_validate(task),
         message="Task created and queued",
@@ -255,6 +259,7 @@ async def cancel_task_endpoint(
 )
 async def retry_task_endpoint(
     task_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user_id: str = Depends(get_current_user_id),
 ) -> ApiSuccessResponse[RetryTaskData]:
@@ -262,6 +267,9 @@ async def retry_task_endpoint(
     task = await task_service.get_task_by_id(db, task_id)
     owned_task = _ensure_task_access(task, task_id, current_user_id)
     retried = await task_service.retry_task(db, owned_task)
+    worker = getattr(request.app.state, "task_worker", None)
+    if worker is not None:
+        worker.notify()
     return ApiSuccessResponse(
         data=RetryTaskData(
             task_id=UUID(retried.id),
