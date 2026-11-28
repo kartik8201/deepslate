@@ -13,6 +13,11 @@ from backend.api.routes.projects import router as projects_router
 from backend.api.routes.tasks import router as tasks_router
 from backend.config import Settings, get_settings
 from backend.database.database import close_db, configure_database, init_db
+from backend.llm.gateway import LLMGateway
+from backend.orchestrator import Orchestrator
+from backend.services.task_worker import TaskWorker
+from backend.tools.filesystem import FilesystemManager
+from backend.tools.registry import ToolRegistry
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -20,13 +25,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or get_settings()
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         resolved_settings.workspaces_dir.mkdir(parents=True, exist_ok=True)
-        configure_database(resolved_settings.database_url)
+        _engine, session_maker = configure_database(resolved_settings.database_url)
         await init_db()
+
+        fs_manager = FilesystemManager(workspaces_dir=resolved_settings.workspaces_dir)
+        tool_registry = ToolRegistry(filesystem_manager=fs_manager)
+        gateway = LLMGateway.from_settings(resolved_settings)
+        orchestrator = Orchestrator(gateway=gateway, tool_registry=tool_registry)
+        worker = TaskWorker(
+            orchestrator=orchestrator,
+            session_maker=session_maker,
+            filesystem_manager=fs_manager,
+        )
+        application.state.task_worker = worker
+        if resolved_settings.app_env != "test":
+            worker.start()
         try:
             yield
         finally:
+            await worker.stop()
             await close_db()
 
     application = FastAPI(
