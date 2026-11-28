@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LogOut, Menu, Plus } from 'lucide-react';
 import {
+  cancelTask,
   createProject,
   createTask,
   getStoredToken,
@@ -9,6 +10,7 @@ import {
   listProjectTasks,
   loginUser,
   registerUser,
+  retryTask,
   setStoredToken,
   type ApiProject,
   type ApiTask,
@@ -18,6 +20,7 @@ import { AgentsView } from './components/AgentsView';
 import { DashboardView } from './components/DashboardView';
 import { Logo } from './components/Logo';
 import { NewProjectModal } from './components/NewProjectModal';
+import { ProjectDetailsView } from './components/ProjectDetailsView';
 import { ProjectsView } from './components/ProjectsView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
@@ -132,6 +135,8 @@ function App() {
   const [tasks, setTasks] = useState<WorkspaceTask[]>([]);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
   const [rawTasks, setRawTasks] = useState<ApiTask[]>([]);
+  const [eventsByTask, setEventsByTask] = useState<Record<string, ApiTaskEvent[]>>({});
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [settings, setSettings] = useState<WorkspaceSettings>(INITIAL_SETTINGS);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -143,6 +148,7 @@ function App() {
       const mappedProjects: Project[] = [];
       const mappedTasks: WorkspaceTask[] = [];
       const mappedEvents: ActivityEvent[] = [];
+      const nextEventsByTask: Record<string, ApiTaskEvent[]> = {};
 
       for (const p of apiProjects) {
         const pTasks = await listProjectTasks(p.id);
@@ -150,11 +156,9 @@ function App() {
         mappedProjects.push(mapApiProject(p, pTasks));
         for (const t of pTasks) {
           mappedTasks.push(mapApiTask(t, p.name));
-        }
-        if (pTasks.length > 0) {
-          const latest = pTasks[0];
-          const evs = await getTaskEvents(latest.id);
-          for (const ev of evs.slice(-10).reverse()) {
+          const evs = await getTaskEvents(t.id);
+          nextEventsByTask[t.id] = evs;
+          for (const ev of evs.slice(-5).reverse()) {
             mappedEvents.push(mapApiEvent(ev, p.name));
           }
         }
@@ -163,6 +167,7 @@ function App() {
       setProjects(mappedProjects);
       setRawTasks(allTasks);
       setTasks(mappedTasks);
+      setEventsByTask(nextEventsByTask);
       setActivities(mappedEvents);
       setApiError(null);
     } catch (err) {
@@ -253,6 +258,34 @@ function App() {
     void refreshWorkspace();
   };
 
+  const handleSelectProject = (project: Project) => {
+    setSelectedProjectId(project.id);
+    setActiveSection('projects');
+  };
+
+  const handleCreateTask = async (
+    projectId: string,
+    requirement: string,
+    modelPreference?: string,
+  ) => {
+    await createTask(projectId, requirement, modelPreference);
+    await refreshWorkspace();
+  };
+
+  const handleCancelTask = async (taskId: string) => {
+    await cancelTask(taskId);
+    await refreshWorkspace();
+  };
+
+  const handleRetryTask = async (taskId: string) => {
+    await retryTask(taskId);
+    await refreshWorkspace();
+  };
+
+  const selectedProject = selectedProjectId
+    ? projects.find((p) => p.id === selectedProjectId) ?? null
+    : null;
+
   if (!token) {
     return (
       <div className="ds-shell" style={{ justifyContent: 'center', alignItems: 'center', padding: '2rem' }}>
@@ -333,7 +366,10 @@ function App() {
 
       <Sidebar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={(section) => {
+          setSelectedProjectId(null);
+          setActiveSection(section);
+        }}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         projectCount={projects.length}
@@ -383,36 +419,52 @@ function App() {
             </div>
           )}
 
-          {activeSection === 'dashboard' && (
-            <DashboardView
-              developerName={settings.developerName}
-              projects={projects}
-              agents={agents}
-              tasks={tasks}
-              activities={activities}
-              onOpenNewProject={() => setIsNewProjectOpen(true)}
-              onNavigate={setActiveSection}
-              onToggleAgent={handleToggleAgent}
-              onAdvanceTask={handleAdvanceTask}
+          {selectedProject ? (
+            <ProjectDetailsView
+              project={selectedProject}
+              tasks={rawTasks.filter((t) => t.project_id === selectedProject.id)}
+              eventsByTask={eventsByTask}
+              onBack={() => setSelectedProjectId(null)}
+              onCreateTask={handleCreateTask}
+              onCancelTask={handleCancelTask}
+              onRetryTask={handleRetryTask}
             />
-          )}
+          ) : (
+            <>
+              {activeSection === 'dashboard' && (
+                <DashboardView
+                  developerName={settings.developerName}
+                  projects={projects}
+                  agents={agents}
+                  tasks={tasks}
+                  activities={activities}
+                  onOpenNewProject={() => setIsNewProjectOpen(true)}
+                  onNavigate={setActiveSection}
+                  onSelectProject={handleSelectProject}
+                  onToggleAgent={handleToggleAgent}
+                  onAdvanceTask={handleAdvanceTask}
+                />
+              )}
 
-          {activeSection === 'projects' && (
-            <ProjectsView
-              projects={projects}
-              onOpenNewProject={() => setIsNewProjectOpen(true)}
-            />
-          )}
+              {activeSection === 'projects' && (
+                <ProjectsView
+                  projects={projects}
+                  onOpenNewProject={() => setIsNewProjectOpen(true)}
+                  onSelectProject={handleSelectProject}
+                />
+              )}
 
-          {activeSection === 'agents' && (
-            <AgentsView agents={agents} onToggleAgent={handleToggleAgent} />
-          )}
+              {activeSection === 'agents' && (
+                <AgentsView agents={agents} onToggleAgent={handleToggleAgent} />
+              )}
 
-          {activeSection === 'settings' && (
-            <SettingsView
-              settings={settings}
-              onUpdateSettings={setSettings}
-            />
+              {activeSection === 'settings' && (
+                <SettingsView
+                  settings={settings}
+                  onUpdateSettings={setSettings}
+                />
+              )}
+            </>
           )}
         </main>
       </div>

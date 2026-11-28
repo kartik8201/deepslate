@@ -31,6 +31,19 @@ export const ProjectCard: FC<ProjectCardProps> = ({ project, onSelect }) => {
     <article
       className={`ds-card ds-project-card ds-accent-${project.accent}`}
       onClick={onSelect ? () => onSelect(project) : undefined}
+      onKeyDown={
+        onSelect
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelect(project);
+              }
+            }
+          : undefined
+      }
+      role={onSelect ? 'button' : undefined}
+      tabIndex={onSelect ? 0 : undefined}
+      style={onSelect ? { cursor: 'pointer' } : undefined}
     >
       <div className="ds-project-card-header">
         <div className="ds-project-title-wrap">

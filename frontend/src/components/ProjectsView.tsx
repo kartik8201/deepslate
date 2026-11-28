@@ -8,6 +8,7 @@ import { SectionHeader } from './SectionHeader';
 interface ProjectsViewProps {
   projects: Project[];
   onOpenNewProject: () => void;
+  onSelectProject: (project: Project) => void;
 }
 
 const FILTER_OPTIONS: Array<{ label: string; value: 'all' | ProjectStatus }> = [
@@ -20,6 +21,7 @@ const FILTER_OPTIONS: Array<{ label: string; value: 'all' | ProjectStatus }> = [
 export const ProjectsView: FC<ProjectsViewProps> = ({
   projects,
   onOpenNewProject,
+  onSelectProject,
 }) => {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
@@ -94,7 +96,11 @@ export const ProjectsView: FC<ProjectsViewProps> = ({
         ) : (
           <div className="ds-projects-grid">
             {filtered.map((project) => (
-              <ProjectCard key={project.id} project={project} />
+              <ProjectCard
+                key={project.id}
+                project={project}
+                onSelect={onSelectProject}
+              />
             ))}
           </div>
         )}

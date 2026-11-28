@@ -32,6 +32,7 @@ interface DashboardViewProps {
   activities: ActivityEvent[];
   onOpenNewProject: () => void;
   onNavigate: (section: NavSection) => void;
+  onSelectProject: (project: Project) => void;
   onToggleAgent: (agentId: string) => void;
   onAdvanceTask: (taskId: string) => void;
 }
@@ -44,6 +45,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
   activities,
   onOpenNewProject,
   onNavigate,
+  onSelectProject,
   onToggleAgent,
   onAdvanceTask,
 }) => {
@@ -138,7 +140,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
             <ProjectCard
               key={project.id}
               project={project}
-              onSelect={() => onNavigate('projects')}
+              onSelect={onSelectProject}
             />
           ))}
         </div>
