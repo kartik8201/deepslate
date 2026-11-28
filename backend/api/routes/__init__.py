@@ -1,4 +1,5 @@
-from backend.api.routes.health import router as health_router
+"""API route package exports."""
+
 from backend.api.routes.projects import router as projects_router
 
-__all__ = ["health_router", "projects_router"]
+__all__ = ["projects_router"]

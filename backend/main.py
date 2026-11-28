@@ -1,51 +1,55 @@
+"""FastAPI application entry point and lifespan configuration for DEEPSLATE."""
+
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.api.routes import health_router, projects_router
-from backend.config import settings
-from backend.database.connection import close_db, init_db
+from backend.api.errors import register_exception_handlers
+from backend.api.health import router as health_router
+from backend.api.routes.projects import router as projects_router
+from backend.config import Settings, get_settings
+from backend.database.database import close_db, configure_database, init_db
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Manage application startup and shutdown lifecycle."""
-    await init_db()
-    try:
-        yield
-    finally:
-        await close_db()
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application instance."""
+    resolved_settings = settings or get_settings()
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        resolved_settings.workspaces_dir.mkdir(parents=True, exist_ok=True)
+        configure_database(resolved_settings.database_url)
+        await init_db()
+        try:
+            yield
+        finally:
+            await close_db()
 
-def register_routers(app: FastAPI) -> None:
-    """Register API routers on the FastAPI application."""
-    app.include_router(health_router)
-    app.include_router(projects_router)
-
-
-def configure_cors(app: FastAPI) -> None:
-    """Configure CORS middleware from application settings."""
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.CORS_ORIGINS,
-        allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
-        allow_methods=settings.CORS_ALLOW_METHODS,
-        allow_headers=settings.CORS_ALLOW_HEADERS,
-    )
-
-
-def create_app() -> FastAPI:
-    """Construct and configure the FastAPI application instance."""
     application = FastAPI(
-        title=settings.APP_NAME,
-        version=settings.APP_VERSION,
-        debug=settings.DEBUG,
+        title="DEEPSLATE API",
+        version=resolved_settings.app_version,
+        docs_url="/docs",
+        redoc_url="/redoc",
         lifespan=lifespan,
     )
-    configure_cors(application)
-    register_routers(application)
+
+    if settings is not None:
+        application.dependency_overrides[get_settings] = lambda: resolved_settings
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    register_exception_handlers(application)
+    application.include_router(health_router, prefix="/api/v1")
+    application.include_router(projects_router, prefix="/api/v1")
+
     return application
 
 

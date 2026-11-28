@@ -1,13 +1,5 @@
-from backend.services.project_service import (
-    create_project,
-    get_project_by_id,
-    list_projects,
-    update_project,
-)
+"""Backend services package."""
 
-__all__ = [
-    "create_project",
-    "get_project_by_id",
-    "list_projects",
-    "update_project",
-]
+from backend.services import project_service
+
+__all__ = ["project_service"]
