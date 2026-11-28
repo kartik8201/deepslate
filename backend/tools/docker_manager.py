@@ -221,6 +221,14 @@ class ContainerConfig(BaseModel):
             raise ValueError("network_mode must remain 'none' for isolated execution")
         return value
 
+    @field_validator("working_dir")
+    @classmethod
+    def validate_working_dir(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned != DEFAULT_CONTAINER_WORKDIR:
+            raise ValueError(f"working_dir must be '{DEFAULT_CONTAINER_WORKDIR}'")
+        return cleaned
+
     @field_validator("environment")
     @classmethod
     def validate_no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
@@ -461,7 +469,7 @@ class DockerManager:
         cfg = config or self.default_config
         client = self._get_client()
 
-        with self._lock:
+        with self.filesystem.workspace_lock(project_id), self._lock:
             existing = self._find_container_for_project(client, project_id)
             if existing is not None:
                 self._reload_container(existing)

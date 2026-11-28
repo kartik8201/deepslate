@@ -445,6 +445,9 @@ class TestSecurityAndResourceConfiguration:
         with pytest.raises(ValueError):
             ContainerConfig(pids_limit=4)
 
+        with pytest.raises(ValueError, match="working_dir"):
+            ContainerConfig(working_dir="/etc")
+
 
 # ---------------------------------------------------------------------------
 # Error handling: missing containers, invalid project IDs, daemon, workspaces

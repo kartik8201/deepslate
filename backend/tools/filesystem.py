@@ -9,15 +9,30 @@ from __future__ import annotations
 
 import errno
 import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import tempfile
-from pathlib import Path, PurePosixPath, PureWindowsPath
+import threading
 from typing import Any, Literal
 
 DEFAULT_WORKSPACES_DIR = Path("workspaces")
 MAX_FILE_SIZE_BYTES = 1_048_576  # 1 MiB
 MAX_WORKSPACE_SIZE_BYTES = 524_288_000  # 500 MiB
 INTERNAL_METADATA_DIR = ".deepslate"
+
+_WORKSPACE_LOCKS_GUARD = threading.Lock()
+_WORKSPACE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def get_workspace_lock(workspace_path: Path) -> threading.RLock:
+    """Return a shared re-entrant lock for ``workspace_path`` across all managers."""
+    key = os.path.normcase(str(workspace_path.resolve(strict=False)))
+    with _WORKSPACE_LOCKS_GUARD:
+        lock = _WORKSPACE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _WORKSPACE_LOCKS[key] = lock
+        return lock
 
 _WORKSPACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -220,6 +235,11 @@ class FilesystemManager:
     # Workspace management
     # ------------------------------------------------------------------
 
+    def workspace_lock(self, workspace_id: str) -> threading.RLock:
+        """Return the shared per-workspace re-entrant lock for ``workspace_id``."""
+        ws_candidate = self._validate_workspace_id(workspace_id)
+        return get_workspace_lock(ws_candidate)
+
     def create_workspace(
         self,
         workspace_id: str,
@@ -237,26 +257,27 @@ class FilesystemManager:
             Resolved ``Path`` to the workspace root directory.
         """
         ws_root = self._validate_workspace_id(workspace_id)
-        try:
-            self.workspaces_dir.mkdir(parents=True, exist_ok=True)
-            if ws_root.is_symlink():
-                raise SymlinkEscapeError(
-                    "Workspace root cannot be a symbolic link",
-                    details={"workspace_id": workspace_id},
-                )
-            ws_root.mkdir(parents=False, exist_ok=True)
-            resolved_ws = ws_root.resolve()
-            self._ensure_within(resolved_ws, self.workspaces_dir, workspace_id=workspace_id)
+        with get_workspace_lock(ws_root):
+            try:
+                self.workspaces_dir.mkdir(parents=True, exist_ok=True)
+                if ws_root.is_symlink():
+                    raise SymlinkEscapeError(
+                        "Workspace root cannot be a symbolic link",
+                        details={"workspace_id": workspace_id},
+                    )
+                ws_root.mkdir(parents=False, exist_ok=True)
+                resolved_ws = ws_root.resolve()
+                self._ensure_within(resolved_ws, self.workspaces_dir, workspace_id=workspace_id)
 
-            if create_standard_dirs:
-                for subdir in ("src", "tests", "docs", "generated", INTERNAL_METADATA_DIR):
-                    (resolved_ws / subdir).mkdir(exist_ok=True)
-        except FilesystemError:
-            raise
-        except OSError as exc:
-            raise self._translate_os_error(exc, path=workspace_id, operation="create_workspace") from exc
+                if create_standard_dirs:
+                    for subdir in ("src", "tests", "docs", "generated", INTERNAL_METADATA_DIR):
+                        (resolved_ws / subdir).mkdir(exist_ok=True)
+            except FilesystemError:
+                raise
+            except OSError as exc:
+                raise self._translate_os_error(exc, path=workspace_id, operation="create_workspace") from exc
 
-        return resolved_ws
+            return resolved_ws
 
     def workspace_exists(self, workspace_id: str) -> bool:
         """Return ``True`` if the workspace directory exists and is valid."""
@@ -300,54 +321,55 @@ class FilesystemManager:
                 details={"path": path},
             )
 
-        ws_root = self._resolve_workspace(workspace_id, allow_create=self.auto_create_workspace)
-        target, rel_posix = self._resolve_workspace_path(
-            ws_root,
-            path,
-            allow_root=False,
-            allow_internal=self.allow_internal_access,
-        )
+        with self.workspace_lock(workspace_id):
+            ws_root = self._resolve_workspace(workspace_id, allow_create=self.auto_create_workspace)
+            target, rel_posix = self._resolve_workspace_path(
+                ws_root,
+                path,
+                allow_root=False,
+                allow_internal=self.allow_internal_access,
+            )
 
-        encoded = content.encode("utf-8")
-        self._check_single_file_limit(encoded, rel_posix)
+            encoded = content.encode("utf-8")
+            self._check_single_file_limit(encoded, rel_posix)
 
-        try:
-            self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
+            try:
+                self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
 
-            if target.exists() or target.is_symlink():
-                if target.is_symlink():
-                    # Target itself may be an internal symlink or dangling symlink;
-                    # _resolve_workspace_path already verified resolution if target existed,
-                    # but check lstat/is_symlink explicitly for dangling internal/external links.
-                    self._ensure_symlink_safe(ws_root, target, rel_posix)
-                if target.is_dir():
-                    raise InvalidFileOperationError(
-                        f"Cannot create file '{rel_posix}': path is an existing directory",
-                        details={"path": rel_posix},
-                    )
-                if not overwrite:
-                    raise WorkspaceFileExistsError(
-                        f"File '{rel_posix}' already exists",
-                        details={"path": rel_posix},
-                    )
-                existing_size = target.stat().st_size
-            else:
-                existing_size = 0
+                if target.exists() or target.is_symlink():
+                    if target.is_symlink():
+                        # Target itself may be an internal symlink or dangling symlink;
+                        # _resolve_workspace_path already verified resolution if target existed,
+                        # but check lstat/is_symlink explicitly for dangling internal/external links.
+                        self._ensure_symlink_safe(ws_root, target, rel_posix)
+                    if target.is_dir():
+                        raise InvalidFileOperationError(
+                            f"Cannot create file '{rel_posix}': path is an existing directory",
+                            details={"path": rel_posix},
+                        )
+                    if not overwrite:
+                        raise WorkspaceFileExistsError(
+                            f"File '{rel_posix}' already exists",
+                            details={"path": rel_posix},
+                        )
+                    existing_size = target.stat().st_size
+                else:
+                    existing_size = 0
 
-            self._check_workspace_quota(ws_root, new_bytes=len(encoded), replaced_bytes=existing_size)
+                self._check_workspace_quota(ws_root, new_bytes=len(encoded), replaced_bytes=existing_size)
 
-            target.parent.mkdir(parents=True, exist_ok=True)
-            self._atomic_write_bytes(target, encoded)
-        except FilesystemError:
-            raise
-        except OSError as exc:
-            raise self._translate_os_error(exc, path=rel_posix, operation="create_file") from exc
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self._atomic_write_bytes(target, encoded)
+            except FilesystemError:
+                raise
+            except OSError as exc:
+                raise self._translate_os_error(exc, path=rel_posix, operation="create_file") from exc
 
-        return {
-            "path": rel_posix,
-            "size_bytes": len(encoded),
-            "created": True,
-        }
+            return {
+                "path": rel_posix,
+                "size_bytes": len(encoded),
+                "created": True,
+            }
 
     def read_file(
         self,
@@ -374,67 +396,68 @@ class FilesystemManager:
         self._validate_line_range(start_line, end_line)
         allow_internal = self.allow_internal_access if include_internal is None else include_internal
 
-        ws_root = self._resolve_workspace(workspace_id, allow_create=False)
-        target, rel_posix = self._resolve_workspace_path(
-            ws_root,
-            path,
-            allow_root=False,
-            allow_internal=allow_internal,
-        )
+        with self.workspace_lock(workspace_id):
+            ws_root = self._resolve_workspace(workspace_id, allow_create=False)
+            target, rel_posix = self._resolve_workspace_path(
+                ws_root,
+                path,
+                allow_root=False,
+                allow_internal=allow_internal,
+            )
 
-        try:
-            self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
-            if target.is_symlink():
-                self._ensure_symlink_safe(ws_root, target, rel_posix)
+            try:
+                self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
+                if target.is_symlink():
+                    self._ensure_symlink_safe(ws_root, target, rel_posix)
 
-            if not target.exists():
-                raise WorkspaceFileNotFoundError(
-                    f"File '{rel_posix}' does not exist",
-                    details={"path": rel_posix},
-                )
-            if target.is_dir():
+                if not target.exists():
+                    raise WorkspaceFileNotFoundError(
+                        f"File '{rel_posix}' does not exist",
+                        details={"path": rel_posix},
+                    )
+                if target.is_dir():
+                    raise InvalidFileOperationError(
+                        f"Path '{rel_posix}' is a directory, not a file",
+                        details={"path": rel_posix},
+                    )
+
+                file_size = target.stat().st_size
+                if file_size > self.max_file_size_bytes:
+                    raise FileSizeLimitError(
+                        f"File '{rel_posix}' exceeds maximum readable size of {self.max_file_size_bytes} bytes",
+                        details={"path": rel_posix, "size_bytes": file_size, "limit_bytes": self.max_file_size_bytes},
+                    )
+
+                raw_bytes = target.read_bytes()
+            except FilesystemError:
+                raise
+            except OSError as exc:
+                raise self._translate_os_error(exc, path=rel_posix, operation="read_file") from exc
+
+            try:
+                full_text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
                 raise InvalidFileOperationError(
-                    f"Path '{rel_posix}' is a directory, not a file",
+                    f"File '{rel_posix}' is not valid UTF-8 text",
                     details={"path": rel_posix},
-                )
+                ) from exc
 
-            file_size = target.stat().st_size
-            if file_size > self.max_file_size_bytes:
-                raise FileSizeLimitError(
-                    f"File '{rel_posix}' exceeds maximum readable size of {self.max_file_size_bytes} bytes",
-                    details={"path": rel_posix, "size_bytes": file_size, "limit_bytes": self.max_file_size_bytes},
-                )
+            lines_with_endings = full_text.splitlines(keepends=True)
+            total_lines = len(full_text.splitlines())
 
-            raw_bytes = target.read_bytes()
-        except FilesystemError:
-            raise
-        except OSError as exc:
-            raise self._translate_os_error(exc, path=rel_posix, operation="read_file") from exc
+            if start_line is not None or end_line is not None:
+                start_idx = (start_line - 1) if start_line is not None else 0
+                end_idx = end_line if end_line is not None else len(lines_with_endings)
+                sliced_content = "".join(lines_with_endings[start_idx:end_idx])
+            else:
+                sliced_content = full_text
 
-        try:
-            full_text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise InvalidFileOperationError(
-                f"File '{rel_posix}' is not valid UTF-8 text",
-                details={"path": rel_posix},
-            ) from exc
-
-        lines_with_endings = full_text.splitlines(keepends=True)
-        total_lines = len(full_text.splitlines())
-
-        if start_line is not None or end_line is not None:
-            start_idx = (start_line - 1) if start_line is not None else 0
-            end_idx = end_line if end_line is not None else len(lines_with_endings)
-            sliced_content = "".join(lines_with_endings[start_idx:end_idx])
-        else:
-            sliced_content = full_text
-
-        return {
-            "path": rel_posix,
-            "content": sliced_content,
-            "total_lines": total_lines,
-            "size_bytes": len(raw_bytes),
-        }
+            return {
+                "path": rel_posix,
+                "content": sliced_content,
+                "total_lines": total_lines,
+                "size_bytes": len(raw_bytes),
+            }
 
     def update_file(
         self,
@@ -459,46 +482,47 @@ class FilesystemManager:
                 details={"path": path},
             )
 
-        ws_root = self._resolve_workspace(workspace_id, allow_create=False)
-        target, rel_posix = self._resolve_workspace_path(
-            ws_root,
-            path,
-            allow_root=False,
-            allow_internal=self.allow_internal_access,
-        )
+        with self.workspace_lock(workspace_id):
+            ws_root = self._resolve_workspace(workspace_id, allow_create=False)
+            target, rel_posix = self._resolve_workspace_path(
+                ws_root,
+                path,
+                allow_root=False,
+                allow_internal=self.allow_internal_access,
+            )
 
-        encoded = content.encode("utf-8")
-        self._check_single_file_limit(encoded, rel_posix)
+            encoded = content.encode("utf-8")
+            self._check_single_file_limit(encoded, rel_posix)
 
-        try:
-            self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
-            if target.is_symlink():
-                self._ensure_symlink_safe(ws_root, target, rel_posix)
+            try:
+                self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
+                if target.is_symlink():
+                    self._ensure_symlink_safe(ws_root, target, rel_posix)
 
-            if not target.exists():
-                raise WorkspaceFileNotFoundError(
-                    f"Cannot update missing file '{rel_posix}'",
-                    details={"path": rel_posix},
-                )
-            if target.is_dir():
-                raise InvalidFileOperationError(
-                    f"Cannot update directory '{rel_posix}' as a file",
-                    details={"path": rel_posix},
-                )
+                if not target.exists():
+                    raise WorkspaceFileNotFoundError(
+                        f"Cannot update missing file '{rel_posix}'",
+                        details={"path": rel_posix},
+                    )
+                if target.is_dir():
+                    raise InvalidFileOperationError(
+                        f"Cannot update directory '{rel_posix}' as a file",
+                        details={"path": rel_posix},
+                    )
 
-            existing_size = target.stat().st_size
-            self._check_workspace_quota(ws_root, new_bytes=len(encoded), replaced_bytes=existing_size)
-            self._atomic_write_bytes(target, encoded)
-        except FilesystemError:
-            raise
-        except OSError as exc:
-            raise self._translate_os_error(exc, path=rel_posix, operation="update_file") from exc
+                existing_size = target.stat().st_size
+                self._check_workspace_quota(ws_root, new_bytes=len(encoded), replaced_bytes=existing_size)
+                self._atomic_write_bytes(target, encoded)
+            except FilesystemError:
+                raise
+            except OSError as exc:
+                raise self._translate_os_error(exc, path=rel_posix, operation="update_file") from exc
 
-        return {
-            "path": rel_posix,
-            "size_bytes": len(encoded),
-            "updated": True,
-        }
+            return {
+                "path": rel_posix,
+                "size_bytes": len(encoded),
+                "updated": True,
+            }
 
     def edit_file(
         self,
@@ -559,32 +583,33 @@ class FilesystemManager:
                 details={"path": path},
             )
 
-        current = self.read_file(workspace_id, path, include_internal=self.allow_internal_access)
-        current_text: str = current["content"]
+        with self.workspace_lock(workspace_id):
+            current = self.read_file(workspace_id, path, include_internal=self.allow_internal_access)
+            current_text: str = current["content"]
 
-        occurrences = current_text.count(old_text)
-        if occurrences == 0:
-            raise InvalidFileOperationError(
-                f"Target text not found in '{current['path']}'",
-                details={"path": current["path"]},
-            )
-        if occurrences > 1 and not replace_all:
-            raise InvalidFileOperationError(
-                f"Target text matched {occurrences} times in '{current['path']}'; "
-                "provide more context or set replace_all=True",
-                details={"path": current["path"], "occurrences": occurrences},
-            )
+            occurrences = current_text.count(old_text)
+            if occurrences == 0:
+                raise InvalidFileOperationError(
+                    f"Target text not found in '{current['path']}'",
+                    details={"path": current["path"]},
+                )
+            if occurrences > 1 and not replace_all:
+                raise InvalidFileOperationError(
+                    f"Target text matched {occurrences} times in '{current['path']}'; "
+                    "provide more context or set replace_all=True",
+                    details={"path": current["path"], "occurrences": occurrences},
+                )
 
-        if replace_all:
-            updated_text = current_text.replace(old_text, new_text)
-            replacements = occurrences
-        else:
-            updated_text = current_text.replace(old_text, new_text, 1)
-            replacements = 1
+            if replace_all:
+                updated_text = current_text.replace(old_text, new_text)
+                replacements = occurrences
+            else:
+                updated_text = current_text.replace(old_text, new_text, 1)
+                replacements = 1
 
-        result = self.update_file(workspace_id, path, updated_text)
-        result["replacements"] = replacements
-        return result
+            result = self.update_file(workspace_id, path, updated_text)
+            result["replacements"] = replacements
+            return result
 
     def delete_file(
         self,
@@ -604,40 +629,41 @@ class FilesystemManager:
             Dictionary matching ``delete_file`` contract:
             ``{"path": str, "deleted": True}``.
         """
-        ws_root = self._resolve_workspace(workspace_id, allow_create=False)
-        target, rel_posix = self._resolve_workspace_path(
-            ws_root,
-            path,
-            allow_root=False,
-            allow_internal=self.allow_internal_access,
-        )
+        with self.workspace_lock(workspace_id):
+            ws_root = self._resolve_workspace(workspace_id, allow_create=False)
+            target, rel_posix = self._resolve_workspace_path(
+                ws_root,
+                path,
+                allow_root=False,
+                allow_internal=self.allow_internal_access,
+            )
 
-        try:
-            self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
-            if target.is_symlink():
-                self._ensure_symlink_safe(ws_root, target, rel_posix)
+            try:
+                self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
+                if target.is_symlink():
+                    self._ensure_symlink_safe(ws_root, target, rel_posix)
 
-            if not target.exists() and not target.is_symlink():
-                raise WorkspaceFileNotFoundError(
-                    f"File '{rel_posix}' does not exist",
-                    details={"path": rel_posix},
-                )
-            if target.is_dir() and not target.is_symlink():
-                raise InvalidFileOperationError(
-                    f"Cannot delete directory '{rel_posix}' with delete_file",
-                    details={"path": rel_posix},
-                )
+                if not target.exists() and not target.is_symlink():
+                    raise WorkspaceFileNotFoundError(
+                        f"File '{rel_posix}' does not exist",
+                        details={"path": rel_posix},
+                    )
+                if target.is_dir() and not target.is_symlink():
+                    raise InvalidFileOperationError(
+                        f"Cannot delete directory '{rel_posix}' with delete_file",
+                        details={"path": rel_posix},
+                    )
 
-            target.unlink()
-        except FilesystemError:
-            raise
-        except OSError as exc:
-            raise self._translate_os_error(exc, path=rel_posix, operation="delete_file") from exc
+                target.unlink()
+            except FilesystemError:
+                raise
+            except OSError as exc:
+                raise self._translate_os_error(exc, path=rel_posix, operation="delete_file") from exc
 
-        return {
-            "path": rel_posix,
-            "deleted": True,
-        }
+            return {
+                "path": rel_posix,
+                "deleted": True,
+            }
 
     def list_files(
         self,
@@ -660,48 +686,49 @@ class FilesystemManager:
             Dictionary matching ``list_files`` contract:
             ``{"root": str, "entries": list[{"path", "name", "type", "size_bytes"}]}``.
         """
-        ws_root = self._resolve_workspace(workspace_id, allow_create=False)
-        target, rel_posix = self._resolve_workspace_path(
-            ws_root,
-            path,
-            allow_root=True,
-            allow_internal=include_internal or self.allow_internal_access,
-        )
-
-        try:
-            self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
-            if target.is_symlink():
-                self._ensure_symlink_safe(ws_root, target, rel_posix)
-
-            if not target.exists():
-                raise WorkspaceFileNotFoundError(
-                    f"Directory '{rel_posix or '.'}' does not exist",
-                    details={"path": rel_posix},
-                )
-            if not target.is_dir():
-                raise InvalidFileOperationError(
-                    f"Path '{rel_posix}' is a file, not a directory",
-                    details={"path": rel_posix},
-                )
-
-            entries: list[dict[str, Any]] = []
-            self._collect_entries(
-                ws_root=ws_root,
-                directory=target,
-                recursive=recursive,
-                include_internal=include_internal or self.allow_internal_access,
-                entries=entries,
+        with self.workspace_lock(workspace_id):
+            ws_root = self._resolve_workspace(workspace_id, allow_create=False)
+            target, rel_posix = self._resolve_workspace_path(
+                ws_root,
+                path,
+                allow_root=True,
+                allow_internal=include_internal or self.allow_internal_access,
             )
-        except FilesystemError:
-            raise
-        except OSError as exc:
-            raise self._translate_os_error(exc, path=rel_posix, operation="list_files") from exc
 
-        entries.sort(key=lambda item: item["path"])
-        return {
-            "root": rel_posix,
-            "entries": entries,
-        }
+            try:
+                self._check_ancestors_for_symlink_escape(ws_root, target, rel_posix)
+                if target.is_symlink():
+                    self._ensure_symlink_safe(ws_root, target, rel_posix)
+
+                if not target.exists():
+                    raise WorkspaceFileNotFoundError(
+                        f"Directory '{rel_posix or '.'}' does not exist",
+                        details={"path": rel_posix},
+                    )
+                if not target.is_dir():
+                    raise InvalidFileOperationError(
+                        f"Path '{rel_posix}' is a file, not a directory",
+                        details={"path": rel_posix},
+                    )
+
+                entries: list[dict[str, Any]] = []
+                self._collect_entries(
+                    ws_root=ws_root,
+                    directory=target,
+                    recursive=recursive,
+                    include_internal=include_internal or self.allow_internal_access,
+                    entries=entries,
+                )
+            except FilesystemError:
+                raise
+            except OSError as exc:
+                raise self._translate_os_error(exc, path=rel_posix, operation="list_files") from exc
+
+            entries.sort(key=lambda item: item["path"])
+            return {
+                "root": rel_posix,
+                "entries": entries,
+            }
 
     # ------------------------------------------------------------------
     # Internal validation and containment helpers

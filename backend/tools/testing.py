@@ -794,7 +794,35 @@ class TestingManager:
         warnings: list[str] = []
         checks: list[TestCommandSpec] = []
 
-        if has_vitest:
+        test_script_unsafe_reason = (
+            self._inspect_package_script_safety("test", test_script)
+            if (test_script and not has_placeholder_npm_test)
+            else None
+        )
+
+        if test_script_unsafe_reason is not None:
+            framework = (
+                TestFramework.VITEST
+                if has_vitest
+                else (
+                    TestFramework.JEST
+                    if has_jest
+                    else (TestFramework.NODE_TEST if has_node_test else TestFramework.NPM_TEST)
+                )
+            )
+            checks.append(
+                TestCommandSpec(
+                    name="npm-test",
+                    kind="unit",
+                    framework=framework,
+                    command="npm",
+                    args=["test"],
+                    working_dir=working_dir,
+                    allowed=False,
+                    disallowed_reason=test_script_unsafe_reason,
+                )
+            )
+        elif has_vitest:
             framework = TestFramework.VITEST
             if unit_files or not integration_files:
                 args = ["--no-install", "vitest", "run", *unit_files] if (unit_files and integration_files) else ["--no-install", "vitest", "run"]
@@ -1011,8 +1039,7 @@ class TestingManager:
             working_dir=working_dir,
         )
 
-    @staticmethod
-    def _inspect_package_script_safety(script_name: str, script_body: str) -> str | None:
+    def _inspect_package_script_safety(self, script_name: str, script_body: str) -> str | None:
         if any(token in script_body for token in _SHELL_OPERATOR_TOKENS):
             return (
                 f"Package script '{script_name}' contains shell chaining or injection operators "
@@ -1030,6 +1057,11 @@ class TestingManager:
                 f"Package script '{script_name}' invokes '{runner}', which is not permitted by "
                 "TerminalManager allowlist."
             )
+        for arg in tokens[1:]:
+            try:
+                self.terminal_manager._validate_arg_path_safety(arg)
+            except CommandValidationError as exc:
+                return f"Package script '{script_name}' has unsafe argument '{arg}': {exc.message}"
         return None
 
     # ------------------------------------------------------------------

@@ -239,6 +239,24 @@ class TestDiscovery:
         assert report.infrastructure_error is True
         assert report.results[0].error_code == "COMMAND_NOT_ALLOWED"
 
+    def test_blocks_unsafe_arguments_inside_package_scripts(
+        self, fs_manager: FilesystemManager, testing_manager: TestingManager
+    ) -> None:
+        fs_manager.create_file(
+            "node-proj",
+            "package.json",
+            json.dumps(
+                {
+                    "name": "unsafe-args",
+                    "scripts": {"test": "vitest --config /etc/evil.js"},
+                }
+            ),
+        )
+        plan = testing_manager.discover_tests("node-proj")
+        assert len(plan.checks) == 1
+        assert plan.checks[0].allowed is False
+        assert "unsafe argument" in (plan.checks[0].disallowed_reason or "").lower()
+
 
 # ---------------------------------------------------------------------------
 # Output parsing & result analysis
