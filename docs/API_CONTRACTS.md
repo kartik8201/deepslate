@@ -1061,7 +1061,7 @@ Every invocation wraps inputs in `ToolRequest` (`call_id`, `task_id`, `agent_run
 | `list_files` | `path: str = ""`, `recursive: bool = true` | `root: str`, `entries: list[{path, name, type, size_bytes}]` |
 | `delete_file` | `path: str` | `path: str`, `deleted: bool` |
 | `execute_command` | `command: str`, `args: list[str] = []`, `working_dir: str = "."`, `timeout_seconds: int = 120` | `execution_id: UUID`, `exit_code: int`, `stdout: str`, `stderr: str`, `duration_ms: int`, `timed_out: bool` |
-| `run_tests` | `framework: "pytest" \| "npm_test" \| "auto" = "auto"`, `target: str \| null = null`, `timeout_seconds: int = 120` | `execution_id: UUID`, `framework: str`, `status: "PASSED" \| "FAILED" \| "ERROR"`, `passed: int`, `failed: int`, `skipped: int`, `stdout: str`, `stderr: str`, `duration_ms: int` |
+| `run_tests` | `framework: "pytest" \| "npm_test" \| "auto" = "auto"`, `target: str \| null = null`, `timeout_seconds: int = 120` | `execution_id: UUID`, `framework: str`, `status: "PASSED" \| "FAILED" \| "ERROR"`, `counts_known: bool`, `passed: int \| null`, `failed: int \| null`, `skipped: int \| null`, `total: int \| null`, `stdout: str`, `stderr: str`, `duration_ms: int` |
 | `get_execution_logs` | `execution_id: UUID \| null = null`, `limit: int = 10` | `logs: list[{execution_id, command, exit_code, stdout, stderr, status, started_at}]` |
 
 ### 8.4 Filesystem & Docker Security Constraints
@@ -1472,10 +1472,11 @@ class TestRunResult(BaseModel):
     execution_id: UUID
     framework: str
     status: Literal["PASSED", "FAILED", "ERROR"]
-    passed: int = 0
-    failed: int = 0
-    skipped: int = 0
-    total: int = 0
+    counts_known: bool = True
+    passed: int | None = None
+    failed: int | None = None
+    skipped: int | None = None
+    total: int | None = None
     stdout: str = ""
     stderr: str = ""
     failures: list[dict[str, Any]] = Field(default_factory=list)
@@ -1717,10 +1718,11 @@ export interface TestRunSummary {
   execution_id: UUID;
   framework: string;
   status: "PASSED" | "FAILED" | "ERROR";
-  passed: number;
-  failed: number;
-  skipped: number;
-  total: number;
+  counts_known: boolean;
+  passed: number | null;
+  failed: number | null;
+  skipped: number | null;
+  total: number | null;
   duration_ms: number;
   stdout: string;
   stderr: string;

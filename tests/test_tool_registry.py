@@ -1096,3 +1096,57 @@ async def test_concurrent_multi_workspace_tool_invocations(fs_manager: Filesyste
     assert all(r.status == ToolStatus.SUCCESS for r in responses)
     assert fs_manager.read_file("proj-alpha", "main.py")["content"] == "ALPHA=1\n"
     assert fs_manager.read_file("proj-beta", "main.py")["content"] == "BETA=2\n"
+
+
+def test_reconciled_tool_definitions_permissions_and_recursive_redaction() -> None:
+    from pydantic import ValidationError
+    from backend.tools import (
+        PermissionLevel,
+        REDACTED_PLACEHOLDER,
+        ToolDefinition,
+        redact_secrets,
+    )
+    from backend.tools.permissions import PermissionPolicy
+
+    all_defs = ToolRegistry.list_tools()
+    assert len(all_defs) == 8
+    assert all(isinstance(d, ToolDefinition) for d in all_defs)
+    by_name = {d.name: d for d in all_defs}
+    assert by_name["delete_file"].permission_level == PermissionLevel.DESTRUCTIVE
+    assert by_name["execute_command"].permission_level == PermissionLevel.EXECUTE
+    assert len(ToolRegistry.list_tools(AgentName.PLANNER)) == 3
+
+    # Decision #3: Request-supplied approved=True boolean is rejected (extra="forbid")
+    with pytest.raises(ValidationError):
+        ToolRequest(
+            task_id=uuid4(),
+            agent_run_id=uuid4(),
+            tool_name=ToolName.DELETE_FILE,
+            arguments={"path": "x.py"},
+            reason="Should reject untrusted approval flag",
+            approved=True,  # type: ignore[call-arg]
+        )
+
+    # PermissionPolicy never allows destructive tools without ApprovalService confirmation
+    policy = PermissionPolicy()
+    decision = policy.evaluate(
+        ToolName.DELETE_FILE.value,
+        PermissionLevel.DESTRUCTIVE,
+        agent_name=AgentName.DEVELOPER,
+    )
+    assert decision.allowed is False
+    assert decision.requires_approval is True
+
+    # Decision #2: Recursive secret redaction preserves structure while masking secrets
+    nested = {
+        "api_key": "secret-123",
+        "payload": {
+            "auth": "Bearer super_secret_bearer_token_value",
+            "nested_list": ["GEMINI_API_KEY=AIzaSyDummyKeyValue1234567890", "safe"],
+        },
+    }
+    redacted = redact_secrets(nested)
+    assert redacted["api_key"] == REDACTED_PLACEHOLDER
+    assert "super_secret_bearer_token_value" not in redacted["payload"]["auth"]
+    assert "AIzaSyDummyKeyValue" not in redacted["payload"]["nested_list"][0]
+    assert redacted["payload"]["nested_list"][1] == "safe"

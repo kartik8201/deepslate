@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-import re
 import time
 from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import UUID, uuid4
@@ -41,6 +40,8 @@ from backend.tools.terminal import (
     TerminalError,
     TerminalManager,
 )
+from backend.tools.permissions import PermissionLevel
+from backend.tools.redaction import redact_secrets, redact_string
 from backend.tools.testing import (
     TestFramework,
     TestingError,
@@ -55,17 +56,6 @@ from backend.tools.workspace_lifecycle import (
 
 DEFAULT_MAX_TOOL_OUTPUT_CHARS = 65_536
 DEFAULT_PREVIEW_VALUE_CHARS = 200
-
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"(?i)\b(GEMINI_API_KEY|GROQ_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|"
-        r"JWT_SECRET_KEY|DATABASE_URL|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN)\s*=\s*([^\s\"']+)"
-    ),
-    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
-    re.compile(r"\bgsk_[0-9A-Za-z]{20,}\b"),
-    re.compile(r"\bsk-[0-9A-Za-z]{20,}\b"),
-)
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +176,38 @@ class GetExecutionLogsArgs(BaseModel):
 
     execution_id: UUID | None = None
     limit: int = Field(default=10, ge=1, le=100)
+
+
+class ToolDefinition(BaseModel):
+    """Public metadata and JSON schema describing an authorized contracted tool."""
+
+    name: str
+    description: str
+    permission_level: PermissionLevel
+    input_schema: dict[str, Any]
+
+
+_TOOL_DESCRIPTIONS: dict[ToolName, str] = {
+    ToolName.CREATE_FILE: "Create a new file inside the isolated project workspace.",
+    ToolName.READ_FILE: "Read file contents (optionally by 1-based line range) from the workspace.",
+    ToolName.UPDATE_FILE: "Replace contents of an existing file inside the workspace.",
+    ToolName.LIST_FILES: "List files and directories in the workspace (excluding .deepslate).",
+    ToolName.DELETE_FILE: "Delete an existing file (requires human approval via ApprovalService).",
+    ToolName.EXECUTE_COMMAND: "Execute an allowlisted command inside the isolated Docker sandbox.",
+    ToolName.RUN_TESTS: "Run project tests inside the isolated Docker sandbox and return structured results.",
+    ToolName.GET_EXECUTION_LOGS: "Retrieve sanitized command and test execution logs for the task.",
+}
+
+_TOOL_PERMISSION_LEVELS: dict[ToolName, PermissionLevel] = {
+    ToolName.CREATE_FILE: PermissionLevel.WRITE,
+    ToolName.READ_FILE: PermissionLevel.READ,
+    ToolName.UPDATE_FILE: PermissionLevel.WRITE,
+    ToolName.LIST_FILES: PermissionLevel.READ,
+    ToolName.DELETE_FILE: PermissionLevel.DESTRUCTIVE,
+    ToolName.EXECUTE_COMMAND: PermissionLevel.EXECUTE,
+    ToolName.RUN_TESTS: PermissionLevel.EXECUTE,
+    ToolName.GET_EXECUTION_LOGS: PermissionLevel.READ,
+}
 
 
 _TOOL_ARGUMENT_SCHEMAS: dict[ToolName, type[BaseModel]] = {
@@ -394,6 +416,24 @@ class ToolRegistry:
         """Return the sorted list of tools authorized for ``agent_name``."""
         resolved_agent = _coerce_agent_name(agent_name)
         return sorted(PERMISSION_MATRIX[resolved_agent], key=lambda t: t.value)
+
+    @staticmethod
+    def list_tools(agent_name: AgentName | str | None = None) -> list[ToolDefinition]:
+        """Return ``ToolDefinition`` schemas for all contracted tools or a specific agent."""
+        allowed = (
+            PERMISSION_MATRIX[_coerce_agent_name(agent_name)]
+            if agent_name is not None
+            else frozenset(ToolName)
+        )
+        return [
+            ToolDefinition(
+                name=tool_name.value,
+                description=_TOOL_DESCRIPTIONS[tool_name],
+                permission_level=_TOOL_PERMISSION_LEVELS[tool_name],
+                input_schema=_TOOL_ARGUMENT_SCHEMAS[tool_name].model_json_schema(),
+            )
+            for tool_name in sorted(allowed, key=lambda t: t.value)
+        ]
 
     @staticmethod
     def is_tool_allowed(agent_name: AgentName | str, tool_name: ToolName | str) -> bool:
@@ -1353,23 +1393,23 @@ def _coerce_tool_name(tool_name: ToolName | str) -> ToolName:
 
 
 def _redact_secrets(text: str) -> str:
-    redacted = text
-    for pattern in _SECRET_PATTERNS:
-        redacted = pattern.sub("[REDACTED]", redacted)
-    return redacted
+    return redact_string(text)
 
 
 def _sanitize_arguments_preview(arguments: dict[str, Any]) -> dict[str, Any]:
+    redacted_mapping = redact_secrets(arguments)
+    if not isinstance(redacted_mapping, dict):
+        return {}
     preview: dict[str, Any] = {}
-    for key, val in arguments.items():
+    for key, val in redacted_mapping.items():
         if isinstance(val, str):
-            safe_val = _redact_secrets(val)
+            safe_val = redact_string(val)
             if len(safe_val) > DEFAULT_PREVIEW_VALUE_CHARS:
                 safe_val = f"{safe_val[:DEFAULT_PREVIEW_VALUE_CHARS]}...({len(val)} chars)"
             preview[str(key)] = safe_val
         elif isinstance(val, list):
             preview[str(key)] = [
-                _redact_secrets(str(item))[:DEFAULT_PREVIEW_VALUE_CHARS] for item in val[:20]
+                redact_string(str(item))[:DEFAULT_PREVIEW_VALUE_CHARS] for item in val[:20]
             ]
         else:
             preview[str(key)] = val
@@ -1377,8 +1417,11 @@ def _sanitize_arguments_preview(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sanitize_result_summary(result: dict[str, Any]) -> dict[str, Any]:
+    sanitized_result = redact_secrets(result)
+    if not isinstance(sanitized_result, dict):
+        return {}
     summary: dict[str, Any] = {}
-    for key, val in result.items():
+    for key, val in sanitized_result.items():
         if key in {"content", "stdout", "stderr"} and isinstance(val, str):
             summary[f"{key}_length"] = len(val)
         elif key == "entries" and isinstance(val, list):
