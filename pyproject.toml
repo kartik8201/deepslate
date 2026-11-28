@@ -12,6 +12,7 @@ dependencies = [
     "aiosqlite>=0.20.0,<1.0.0",
     "alembic>=1.14.0,<2.0.0",
     "pwdlib[bcrypt]>=0.2.1,<1.0.0",
+    "docker>=7.1.0,<8.0.0",
 ]
 
 [project.optional-dependencies]
@@ -25,3 +26,6 @@ dev = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 pythonpath = ["."]
+markers = [
+    "integration: tests requiring a live Docker daemon",
+]

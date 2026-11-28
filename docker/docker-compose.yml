@@ -1,0 +1,42 @@
+# DEEPSLATE Sandbox Image & Local Verification Compose Configuration
+#
+# Build or update the sandbox image:
+#   docker compose -f docker/docker-compose.yml build sandbox
+#   docker compose -f docker/docker-compose.yml build --no-cache --pull sandbox
+#
+# Verify image toolchain (read-only, network-disabled, non-root):
+#   docker compose -f docker/docker-compose.yml run --rm sandbox python --version
+#   docker compose -f docker/docker-compose.yml run --rm sandbox node --version
+
+services:
+  sandbox:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: ${DOCKER_SANDBOX_IMAGE:-deepslate-sandbox:latest}
+    user: "1000:1000"
+    working_dir: /workspace
+    network_mode: "none"
+    read_only: true
+    privileged: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2.0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      PIP_NO_INDEX: "1"
+      NPM_CONFIG_OFFLINE: "true"
+      NPM_CONFIG_CACHE: /tmp/.npm
+    volumes:
+      - ../workspaces:/workspace:ro
+    profiles:
+      - sandbox

@@ -20,6 +20,7 @@ venv/
 *.db-shm
 workspaces/*
 !workspaces/.gitkeep
+.docker-mount-test/
 
 # Frontend
 frontend/node_modules/
