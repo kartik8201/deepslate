@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Python
 __pycache__/
 *.py[cod]
@@ -28,5 +29,56 @@ frontend/dist/
 # IDE & OS
 .vscode/
 .idea/
+=======
+# Python generated files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+build/
+dist/
+develop-eggs/
+eggs/
+pip-wheel-metadata/
+
+# Virtual environments
+.venv/
+venv/
+env/
+.Python
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Pytest, coverage, and tool caches
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# IDE and editor files
+.vscode/
+.idea/
+
+# Node/frontend generated files
+node_modules/
+.next/
+
+# Operating system files
+>>>>>>> origin/feature/backend-api
 .DS_Store
 Thumbs.db
