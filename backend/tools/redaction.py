@@ -29,9 +29,11 @@ _INLINE_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE),
     # Common provider key prefixes (OpenAI/Groq/Google/GitHub/etc.)
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{8,})\b"),
-    # key=value or password: value
+    # key=value or key: value (including known env var names)
     re.compile(
-        r"((?:password|passwd|secret|token|api_key|apikey|authorization|database_url)\s*[=:]\s*)([^\s,;\"']+)",
+        r"((?:password|passwd|secret|token|api_key|apikey|authorization|"
+        r"jwt_secret_key|database_url|aws_secret_access_key|github_token|"
+        r"gemini_api_key|groq_api_key|openai_api_key|anthropic_api_key)\s*[=:]\s*)([^\s,;\"']+)",
         re.IGNORECASE,
     ),
 )

@@ -106,7 +106,6 @@ class PermissionPolicy:
         permission_level: PermissionLevel,
         *,
         agent_name: AgentName | None = None,
-        approved: bool = False,
         allowed_levels: set[PermissionLevel] | frozenset[PermissionLevel] | None = None,
     ) -> PermissionDecision:
         """Evaluate whether ``tool_name`` at ``permission_level`` may run."""
@@ -134,13 +133,12 @@ class PermissionPolicy:
                     ),
                 )
 
-        if permission_level == PermissionLevel.DESTRUCTIVE and not approved:
+        if permission_level == PermissionLevel.DESTRUCTIVE:
             return PermissionDecision(
                 allowed=False,
                 requires_approval=True,
                 reason=(
-                    f"Destructive tool '{tool_name}' requires explicit approval "
-                    "before execution"
+                    f"Destructive tool '{tool_name}' requires trusted ApprovalService confirmation"
                 ),
             )
 

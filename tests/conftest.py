@@ -47,25 +47,6 @@ async def db_session(test_settings: Settings) -> AsyncGenerator[AsyncSession, No
         await close_db()
 
 
-async def register_and_get_token(
-    client: AsyncClient,
-    email: str = "test@deepslate.dev",
-    password: str = "TestPassword123!",
-) -> str:
-    """Register a user and return the Bearer token for use in Authorization headers."""
-    resp = await client.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": password},
-    )
-    assert resp.status_code == 201, f"Registration failed: {resp.text}"
-    return resp.json()["data"]["access_token"]
-
-
-def auth_header(token: str) -> dict[str, str]:
-    """Return an Authorization header dict for the given token."""
-    return {"Authorization": f"Bearer {token}"}
-
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKER_MOUNT_TEST_ROOT = REPO_ROOT / ".docker-mount-test"
 
@@ -91,3 +72,22 @@ def docker_bind_workspaces_dir() -> Iterator[Path]:
                 DOCKER_MOUNT_TEST_ROOT.rmdir()
         except OSError:
             pass
+
+
+async def register_and_get_token(
+    client: AsyncClient,
+    email: str = "test@deepslate.dev",
+    password: str = "TestPassword123!",
+) -> str:
+    """Register a user and return the Bearer token for use in Authorization headers."""
+    resp = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password},
+    )
+    assert resp.status_code == 201, f"Registration failed: {resp.text}"
+    return resp.json()["data"]["access_token"]
+
+
+def auth_header(token: str) -> dict[str, str]:
+    """Return an Authorization header dict for the given token."""
+    return {"Authorization": f"Bearer {token}"}

@@ -12,9 +12,9 @@ dependencies = [
     "aiosqlite>=0.20.0,<1.0.0",
     "alembic>=1.14.0,<2.0.0",
     "pwdlib[bcrypt]>=0.2.1,<1.0.0",
+    "docker>=7.1.0,<8.0.0",
     "litellm>=1.55.0,<2.0.0",
     "PyJWT>=2.9.0,<3.0.0",
-    "docker>=7.1.0,<8.0.0",
 ]
 
 [project.optional-dependencies]

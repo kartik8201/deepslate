@@ -226,6 +226,156 @@ async def get_task_events(
     return events, last_sequence
 
 
+ACTIVE_INTERRUPTABLE_STATUSES: tuple[str, ...] = (
+    TaskStatus.PLANNING.value,
+    TaskStatus.ARCHITECTING.value,
+    TaskStatus.DEVELOPING.value,
+    TaskStatus.EXECUTING.value,
+    TaskStatus.TESTING.value,
+    TaskStatus.DEBUGGING.value,
+    TaskStatus.REVIEWING.value,
+    TaskStatus.AWAITING_APPROVAL.value,
+)
+
+
+async def claim_next_queued_task(db: AsyncSession) -> Task | None:
+    """Claim the oldest QUEUED task by transitioning it to PLANNING.
+
+    Returns None if no QUEUED task is waiting.
+    """
+    stmt = (
+        select(Task)
+        .where(Task.status == TaskStatus.QUEUED.value)
+        .order_by(Task.created_at.asc(), Task.id.asc())
+        .limit(1)
+    )
+    task = (await db.execute(stmt)).scalar_one_or_none()
+    if task is None:
+        return None
+
+    validate_status_transition(task.status, TaskStatus.PLANNING)
+    previous_status = task.status
+    task.status = TaskStatus.PLANNING.value
+    task.updated_at = utc_now()
+
+    await record_task_event(
+        db,
+        task.id,
+        EventType.TASK_STATUS_CHANGED,
+        {
+            "previous_status": previous_status,
+            "new_status": TaskStatus.PLANNING.value,
+            "reason": "Picked up by background worker",
+        },
+    )
+    await db.commit()
+    await db.refresh(task)
+    return task
+
+
+async def is_task_cancelled(db: AsyncSession, task_id: str) -> bool:
+    """Return True if the task's current status in SQLite is CANCELLED."""
+    stmt = select(Task.status).where(Task.id == task_id)
+    status_val = (await db.execute(stmt)).scalar_one_or_none()
+    return status_val == TaskStatus.CANCELLED.value
+
+
+async def transition_task_status(
+    db: AsyncSession,
+    task_id: str,
+    target_status: TaskStatus,
+    *,
+    reason: str | None = None,
+    error_message: str | None = None,
+    extra_event_type: EventType | None = None,
+    extra_event_payload: dict[str, Any] | None = None,
+) -> Task | None:
+    """Transition a task to target_status and persist TaskEvents.
+
+    Respects cancellation: if the task is already CANCELLED, returns it without
+    overwriting its status.
+    """
+    stmt = select(Task).where(Task.id == task_id)
+    task = (await db.execute(stmt)).scalar_one_or_none()
+    if task is None:
+        return None
+
+    if task.status == TaskStatus.CANCELLED.value:
+        return task
+
+    validate_status_transition(task.status, target_status)
+    previous_status = task.status
+    task.status = target_status.value
+    task.updated_at = utc_now()
+    if error_message is not None:
+        task.error_message = error_message
+
+    await record_task_event(
+        db,
+        task.id,
+        EventType.TASK_STATUS_CHANGED,
+        {
+            "previous_status": previous_status,
+            "new_status": target_status.value,
+            "reason": reason,
+        },
+    )
+
+    if extra_event_type is not None:
+        await record_task_event(
+            db,
+            task.id,
+            extra_event_type,
+            extra_event_payload or {},
+        )
+
+    await db.commit()
+    await db.refresh(task)
+    return task
+
+
+async def recover_interrupted_tasks(db: AsyncSession) -> int:
+    """Sweep active tasks interrupted by server restart to FAILED.
+
+    Per API_CONTRACTS.md Section 3.3 and Section 7.1, preserves checkpoint_data
+    and leaves QUEUED tasks untouched.
+    """
+    stmt = select(Task).where(Task.status.in_(ACTIVE_INTERRUPTABLE_STATUSES))
+    interrupted = list((await db.execute(stmt)).scalars().all())
+    if not interrupted:
+        return 0
+
+    for task in interrupted:
+        previous_status = task.status
+        task.status = TaskStatus.FAILED.value
+        task.error_message = "Task interrupted by server restart"
+        task.updated_at = utc_now()
+
+        await record_task_event(
+            db,
+            task.id,
+            EventType.TASK_STATUS_CHANGED,
+            {
+                "previous_status": previous_status,
+                "new_status": TaskStatus.FAILED.value,
+                "reason": "SERVER_RESTART_INTERRUPTED",
+            },
+        )
+        await record_task_event(
+            db,
+            task.id,
+            EventType.TASK_FAILED,
+            {
+                "error_code": "SERVER_RESTART_INTERRUPTED",
+                "message": "Task interrupted by server restart",
+                "failed_stage": previous_status,
+            },
+        )
+
+    await db.commit()
+    return len(interrupted)
+
+
 async def list_tasks(
     db: AsyncSession,
     *,
@@ -370,3 +520,153 @@ async def get_task_events(
     )
     events = list((await db.execute(stmt)).scalars().all())
     return events, last_sequence
+
+
+ACTIVE_INTERRUPTABLE_STATUSES: tuple[str, ...] = (
+    TaskStatus.PLANNING.value,
+    TaskStatus.ARCHITECTING.value,
+    TaskStatus.DEVELOPING.value,
+    TaskStatus.EXECUTING.value,
+    TaskStatus.TESTING.value,
+    TaskStatus.DEBUGGING.value,
+    TaskStatus.REVIEWING.value,
+    TaskStatus.AWAITING_APPROVAL.value,
+)
+
+
+async def claim_next_queued_task(db: AsyncSession) -> Task | None:
+    """Claim the oldest QUEUED task by transitioning it to PLANNING.
+
+    Returns None if no QUEUED task is waiting.
+    """
+    stmt = (
+        select(Task)
+        .where(Task.status == TaskStatus.QUEUED.value)
+        .order_by(Task.created_at.asc(), Task.id.asc())
+        .limit(1)
+    )
+    task = (await db.execute(stmt)).scalar_one_or_none()
+    if task is None:
+        return None
+
+    validate_status_transition(task.status, TaskStatus.PLANNING)
+    previous_status = task.status
+    task.status = TaskStatus.PLANNING.value
+    task.updated_at = utc_now()
+
+    await record_task_event(
+        db,
+        task.id,
+        EventType.TASK_STATUS_CHANGED,
+        {
+            "previous_status": previous_status,
+            "new_status": TaskStatus.PLANNING.value,
+            "reason": "Picked up by background worker",
+        },
+    )
+    await db.commit()
+    await db.refresh(task)
+    return task
+
+
+async def is_task_cancelled(db: AsyncSession, task_id: str) -> bool:
+    """Return True if the task's current status in SQLite is CANCELLED."""
+    stmt = select(Task.status).where(Task.id == task_id)
+    status_val = (await db.execute(stmt)).scalar_one_or_none()
+    return status_val == TaskStatus.CANCELLED.value
+
+
+async def transition_task_status(
+    db: AsyncSession,
+    task_id: str,
+    target_status: TaskStatus,
+    *,
+    reason: str | None = None,
+    error_message: str | None = None,
+    extra_event_type: EventType | None = None,
+    extra_event_payload: dict[str, Any] | None = None,
+) -> Task | None:
+    """Transition a task to target_status and persist TaskEvents.
+
+    Respects cancellation: if the task is already CANCELLED, returns it without
+    overwriting its status.
+    """
+    stmt = select(Task).where(Task.id == task_id)
+    task = (await db.execute(stmt)).scalar_one_or_none()
+    if task is None:
+        return None
+
+    if task.status == TaskStatus.CANCELLED.value:
+        return task
+
+    validate_status_transition(task.status, target_status)
+    previous_status = task.status
+    task.status = target_status.value
+    task.updated_at = utc_now()
+    if error_message is not None:
+        task.error_message = error_message
+
+    await record_task_event(
+        db,
+        task.id,
+        EventType.TASK_STATUS_CHANGED,
+        {
+            "previous_status": previous_status,
+            "new_status": target_status.value,
+            "reason": reason,
+        },
+    )
+
+    if extra_event_type is not None:
+        await record_task_event(
+            db,
+            task.id,
+            extra_event_type,
+            extra_event_payload or {},
+        )
+
+    await db.commit()
+    await db.refresh(task)
+    return task
+
+
+async def recover_interrupted_tasks(db: AsyncSession) -> int:
+    """Sweep active tasks interrupted by server restart to FAILED.
+
+    Per API_CONTRACTS.md Section 3.3 and Section 7.1, preserves checkpoint_data
+    and leaves QUEUED tasks untouched.
+    """
+    stmt = select(Task).where(Task.status.in_(ACTIVE_INTERRUPTABLE_STATUSES))
+    interrupted = list((await db.execute(stmt)).scalars().all())
+    if not interrupted:
+        return 0
+
+    for task in interrupted:
+        previous_status = task.status
+        task.status = TaskStatus.FAILED.value
+        task.error_message = "Task interrupted by server restart"
+        task.updated_at = utc_now()
+
+        await record_task_event(
+            db,
+            task.id,
+            EventType.TASK_STATUS_CHANGED,
+            {
+                "previous_status": previous_status,
+                "new_status": TaskStatus.FAILED.value,
+                "reason": "SERVER_RESTART_INTERRUPTED",
+            },
+        )
+        await record_task_event(
+            db,
+            task.id,
+            EventType.TASK_FAILED,
+            {
+                "error_code": "SERVER_RESTART_INTERRUPTED",
+                "message": "Task interrupted by server restart",
+                "failed_stage": previous_status,
+            },
+        )
+
+    await db.commit()
+    return len(interrupted)

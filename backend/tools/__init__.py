@@ -1,23 +1,10 @@
 """DEEPSLATE execution engine tools and canonical Tool Registry package."""
 
 from backend.tools.audit import ToolAuditLogger, ToolAuditRecord
-from backend.tools.base import BaseTool, ToolDefinition, ToolExecutionContext
-from backend.tools.exceptions import (
-    ToolApprovalRequiredError,
-    ToolError,
-    ToolExecutionError,
-    ToolPermissionError,
-    ToolRegistrationError,
-    ToolValidationError,
-    UnknownToolError,
-)
 from backend.tools.permissions import (
-    DEFAULT_AGENT_TOOL_MATRIX,
     PermissionDecision,
-    PermissionLevel,
     PermissionPolicy,
 )
-from backend.tools.redaction import REDACTED_PLACEHOLDER, redact_secrets, redact_string
 
 from backend.tools.docker_manager import (
     CONTAINER_NAME_PREFIX,
@@ -100,6 +87,11 @@ from backend.tools.git_manager import (
     RollbackAuthorizationError,
     UncommittedChangesError,
 )
+from backend.tools.permissions import (
+    DEFAULT_AGENT_TOOL_MATRIX,
+    PermissionLevel,
+)
+from backend.tools.redaction import REDACTED_PLACEHOLDER, redact_secrets, redact_string
 from backend.tools.registry import (
     PERMISSION_MATRIX,
     ApprovalDecision,
@@ -115,6 +107,7 @@ from backend.tools.registry import (
     ReadFileArgs,
     RunTestsArgs,
     ToolCallPersistence,
+    ToolDefinition,
     ToolRegistry,
     ToolRegistryError,
     ToolRequest,
@@ -152,6 +145,14 @@ from backend.tools.testing import (
     TestReport,
     TestResult,
     TestStatus,
+)
+from backend.tools.agent_bridge import (
+    AgentToolBridge,
+    CompositeCancellationChecker,
+    DebugRetryExhaustedError,
+    HumanInterventionRequiredError,
+    RuntimeTestFeedback,
+    TrustedExecutionSession,
 )
 from backend.tools.workspace_lifecycle import (
     ActiveExecutionConflictError,
@@ -211,17 +212,22 @@ __all__ = [
     "MAX_FILE_SIZE_BYTES",
     "MAX_WORKSPACE_SIZE_BYTES",
     "PERMISSION_MATRIX",
+    "REDACTED_PLACEHOLDER",
     "AIFeedbackSummary",
+    "AgentToolBridge",
     "ApprovalDecision",
     "ApprovalService",
     "CancellationChecker",
     "CommandValidationError",
+    "CompositeCancellationChecker",
     "ContainerConfig",
     "ContainerInfo",
     "ContainerLifecycleError",
     "ContainerNotFoundError",
     "ContainerStatus",
     "CreateFileArgs",
+    "DEFAULT_AGENT_TOOL_MATRIX",
+    "DebugRetryExhaustedError",
     "DeleteFileArgs",
     "DockerDaemonUnavailableError",
     "DockerManager",
@@ -256,6 +262,7 @@ __all__ = [
     "GitRestoreResult",
     "GitStatusResult",
     "GitUnavailableError",
+    "HumanInterventionRequiredError",
     "InvalidFileOperationError",
     "InvalidGitReferenceError",
     "InvalidProjectIdError",
@@ -265,11 +272,13 @@ __all__ = [
     "ListFilesArgs",
     "PathSecurityError",
     "PathTraversalError",
+    "PermissionLevel",
     "ProjectType",
     "ReadFileArgs",
     "RetryLimitExceededError",
     "RollbackAuthorizationError",
     "RunTestsArgs",
+    "RuntimeTestFeedback",
     "SymlinkEscapeError",
     "TerminalError",
     "TerminalExecutionError",
@@ -287,11 +296,13 @@ __all__ = [
     "TestingError",
     "TestingManager",
     "ToolCallPersistence",
+    "ToolDefinition",
     "ToolRegistry",
     "ToolRegistryError",
     "ToolRequest",
     "ToolResponse",
     "ToolTaskContext",
+    "TrustedExecutionSession",
     "UncommittedChangesError",
     "UnsafeExportEntryError",
     "UpdateFileArgs",
@@ -323,23 +334,10 @@ __all__ = [
     "WorkspaceStatusInfo",
     "WorkspaceTaskCancelledError",
     "get_workspace_lock",
-    "BaseTool",
-    "DEFAULT_AGENT_TOOL_MATRIX",
     "PermissionDecision",
-    "PermissionLevel",
     "PermissionPolicy",
-    "REDACTED_PLACEHOLDER",
-    "ToolApprovalRequiredError",
     "ToolAuditLogger",
     "ToolAuditRecord",
-    "ToolDefinition",
-    "ToolError",
-    "ToolExecutionContext",
-    "ToolExecutionError",
-    "ToolPermissionError",
-    "ToolRegistrationError",
-    "ToolValidationError",
-    "UnknownToolError",
     "redact_secrets",
     "redact_string",
 ]

@@ -106,7 +106,10 @@ async def create_project_task_endpoint(
     await db.refresh(task)
     worker = getattr(request.app.state, "task_worker", None)
     if worker is not None:
-        worker.enqueue(task.id)
+        if hasattr(worker, "notify"):
+            worker.notify()
+        elif hasattr(worker, "enqueue"):
+            worker.enqueue(task.id)
     return ApiSuccessResponse(
         data=TaskResponse.model_validate(task),
         message="Task created and queued",
@@ -273,7 +276,10 @@ async def retry_task_endpoint(
     await db.refresh(retried)
     worker = getattr(request.app.state, "task_worker", None)
     if worker is not None:
-        worker.enqueue(retried.id)
+        if hasattr(worker, "notify"):
+            worker.notify()
+        elif hasattr(worker, "enqueue"):
+            worker.enqueue(retried.id)
     return ApiSuccessResponse(
         data=RetryTaskData(
             task_id=UUID(retried.id),
