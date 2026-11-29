@@ -488,6 +488,11 @@ class WorkspaceLifecycleManager:
                 if not leases:
                     self._active_leases.pop(workspace_id, None)
 
+    def mark_task_cancelled(self, task_id: UUID | str) -> None:
+        """Immediately record in-process cancellation for cooperative checks."""
+        with self._coord_lock:
+            self._cancelled_tasks.add(str(task_id))
+
     def clear_task_cancellation(self, task_id: UUID | str) -> None:
         """Clear cancellation/timeout markers (for explicit authorized task retry)."""
         key = str(task_id)

@@ -17,6 +17,7 @@ from backend.config import Settings, get_settings
 from backend.database.database import close_db, configure_database, init_db
 from backend.ops.logging import configure_logging
 from backend.ops.runtime import ProductionRuntimeCoordinator
+from backend.services.orchestrator_adapter import OrchestratorTaskAdapter
 from backend.services.worker import OrchestratorProtocol, TaskWorker
 
 
@@ -83,11 +84,20 @@ def create_app(
         async with session_factory() as db:
             _app.state.startup_recovery_summary = await coordinator.startup_recovery(db)
 
+        resolved_orchestrator = orchestrator
+        if resolved_orchestrator is None and resolved_settings.app_env != "test":
+            resolved_orchestrator = OrchestratorTaskAdapter(
+                settings=resolved_settings,
+                session_factory=session_factory,
+                coordinator=coordinator,
+            )
+
         worker = TaskWorker(
             session_factory=session_factory,
-            orchestrator=orchestrator,
+            orchestrator=resolved_orchestrator,
         )
         _app.state.task_worker = worker
+        _app.state.orchestrator = resolved_orchestrator
         worker.start()
         try:
             yield

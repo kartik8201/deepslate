@@ -234,6 +234,7 @@ async def get_task_endpoint(
 )
 async def cancel_task_endpoint(
     task_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user_id: str = Depends(get_current_user_id),
 ) -> ApiSuccessResponse[CancelTaskData]:
@@ -241,6 +242,9 @@ async def cancel_task_endpoint(
     task = await task_service.get_task_by_id(db, task_id)
     owned_task = _ensure_task_access(task, task_id, current_user_id)
     cancelled = await task_service.cancel_task(db, owned_task)
+    coordinator = getattr(request.app.state, "runtime_coordinator", None)
+    if coordinator is not None:
+        coordinator.lifecycle_manager.mark_task_cancelled(cancelled.id)
     return ApiSuccessResponse(
         data=CancelTaskData(
             task_id=UUID(cancelled.id),
@@ -274,6 +278,9 @@ async def retry_task_endpoint(
     retried = await task_service.retry_task(db, owned_task)
     await db.commit()
     await db.refresh(retried)
+    coordinator = getattr(request.app.state, "runtime_coordinator", None)
+    if coordinator is not None:
+        coordinator.lifecycle_manager.clear_task_cancellation(retried.id)
     worker = getattr(request.app.state, "task_worker", None)
     if worker is not None:
         if hasattr(worker, "notify"):

@@ -4,12 +4,12 @@
 # Build:
 #   docker build -t deepslate-frontend:latest -f docker/frontend.Dockerfile .
 
-FROM node:20.18.1-alpine AS builder
+FROM node:22.14.0-bookworm-slim AS builder
 
 WORKDIR /frontend
 
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --include=optional --no-audit --no-fund
 
 COPY frontend/ ./
 
@@ -18,7 +18,7 @@ ARG VITE_WS_BASE_URL=
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     VITE_WS_BASE_URL=${VITE_WS_BASE_URL}
 
-RUN npm run build
+RUN npm run lint && npm run build
 
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime

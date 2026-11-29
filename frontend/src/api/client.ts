@@ -64,16 +64,27 @@ export interface ApiProject {
 
 export interface ApiTask {
   id: string;
+  task_id?: string;
   project_id: string;
   status: string;
   requirement: string;
   model_preference: string | null;
   retry_count: number;
   debug_cycle_count: number;
-  checkpoint_data: Record<string, unknown> | null;
+  checkpoint_data?: Record<string, unknown> | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;
+}
+
+function normalizeTask(raw: ApiTask): ApiTask {
+  const normalizedId = raw.id || raw.task_id || '';
+  return {
+    ...raw,
+    id: normalizedId,
+    task_id: raw.task_id || normalizedId,
+    checkpoint_data: raw.checkpoint_data ?? null,
+  };
 }
 
 export interface ApiTaskEvent {
@@ -120,7 +131,7 @@ export async function createProject(
 
 export async function listProjectTasks(projectId: string): Promise<ApiTask[]> {
   const data = await request<{ items: ApiTask[] }>(`/projects/${projectId}/tasks`);
-  return data.items;
+  return data.items.map(normalizeTask);
 }
 
 export async function createTask(
@@ -128,13 +139,14 @@ export async function createTask(
   requirement: string,
   modelPreference?: string,
 ): Promise<ApiTask> {
-  return request<ApiTask>(`/projects/${projectId}/tasks`, {
+  const created = await request<ApiTask>(`/projects/${projectId}/tasks`, {
     method: 'POST',
     body: JSON.stringify({
       requirement,
       model_preference: modelPreference || null,
     }),
   });
+  return normalizeTask(created);
 }
 
 export async function cancelTask(taskId: string): Promise<void> {
