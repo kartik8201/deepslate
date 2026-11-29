@@ -1,5 +1,9 @@
 """FastAPI application entry point and lifespan configuration for DEEPSLATE."""
 
+import os
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 

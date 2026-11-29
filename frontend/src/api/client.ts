@@ -16,6 +16,24 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+export class ApiError extends Error {
+  status?: number;
+  isNetworkError: boolean;
+
+  constructor(message: string, status?: number, isNetworkError = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+let unauthorizedListener: (() => void) | null = null;
+
+export function setUnauthorizedListener(listener: (() => void) | null): void {
+  unauthorizedListener = listener;
+}
+
 interface ApiEnvelope<T> {
   success: boolean;
   data: T;
@@ -36,14 +54,57 @@ async function request<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new ApiError(
+        `Cannot connect to server at ${API_BASE_URL}. Is the backend running?`,
+        undefined,
+        true,
+      );
+    }
+    throw new ApiError(
+      err instanceof Error ? err.message : 'Network request failed',
+      undefined,
+      true,
+    );
+  }
 
-  const body = (await res.json()) as ApiEnvelope<T>;
-  if (!res.ok || !body.success) {
-    throw new Error(body.error?.message || body.message || `Request failed (${res.status})`);
+  let body: ApiEnvelope<T> | null = null;
+  try {
+    body = (await res.json()) as ApiEnvelope<T>;
+  } catch {
+    body = null;
+  }
+
+  if (res.status === 401) {
+    setStoredToken(null);
+    if (unauthorizedListener && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')) {
+      unauthorizedListener();
+    }
+    throw new ApiError(
+      body?.error?.message || body?.message || 'Invalid credentials or session expired.',
+      401,
+    );
+  }
+
+  if (res.status === 403) {
+    throw new ApiError(
+      body?.error?.message || body?.message || 'Access denied.',
+      403,
+    );
+  }
+
+  if (!res.ok || !body?.success) {
+    throw new ApiError(
+      body?.error?.message || body?.message || `Request failed (${res.status})`,
+      res.status,
+    );
   }
   return body.data;
 }
@@ -101,6 +162,10 @@ export async function loginUser(email: string, password: string): Promise<AuthRe
   });
   setStoredToken(data.access_token);
   return data;
+}
+
+export async function getMe(): Promise<{ id: string; email: string; created_at: string }> {
+  return request<{ id: string; email: string; created_at: string }>('/auth/me');
 }
 
 export async function listProjects(): Promise<ApiProject[]> {

@@ -3,6 +3,7 @@ import {
   Bot,
   FolderKanban,
   LayoutDashboard,
+  LogOut,
   Settings,
   Sparkles,
   X,
@@ -26,6 +27,7 @@ interface SidebarProps {
   activeAgentCount: number;
   developerName: string;
   roleTitle: string;
+  onLogout: () => void;
 }
 
 export const Sidebar: FC<SidebarProps> = ({
@@ -37,6 +39,7 @@ export const Sidebar: FC<SidebarProps> = ({
   activeAgentCount,
   developerName,
   roleTitle,
+  onLogout,
 }) => {
   const navItems: NavItemConfig[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -120,7 +123,7 @@ export const Sidebar: FC<SidebarProps> = ({
             <span>Runtime Cluster</span>
           </div>
           <p className="ds-status-card-desc">
-            Local sandbox &amp; agent mesh healthy. Mock telemetry active.
+            Local sandbox &amp; agent mesh connected.
           </p>
           <div className="ds-status-pill">
             <span className="ds-pulse-dot" />
@@ -133,9 +136,20 @@ export const Sidebar: FC<SidebarProps> = ({
             {developerName.slice(0, 2).toUpperCase()}
           </div>
           <div className="ds-profile-meta">
-            <span className="ds-profile-name">{developerName}</span>
+            <span className="ds-profile-name" title={developerName}>
+              {developerName}
+            </span>
             <span className="ds-profile-role">{roleTitle}</span>
           </div>
+          <button
+            type="button"
+            className="ds-icon-btn ds-sidebar-logout"
+            onClick={onLogout}
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <LogOut size={16} />
+          </button>
         </div>
       </aside>
     </>

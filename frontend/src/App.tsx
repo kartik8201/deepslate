@@ -4,19 +4,22 @@ import {
   cancelTask,
   createProject,
   createTask,
+  getMe,
   getStoredToken,
   getTaskEvents,
   listProjects,
   listProjectTasks,
-  loginUser,
-  registerUser,
   retryTask,
   setStoredToken,
+  setUnauthorizedListener,
   type ApiProject,
   type ApiTask,
   type ApiTaskEvent,
+  type AuthResponse,
 } from './api/client';
 import { AgentsView } from './components/AgentsView';
+import { LoginPage } from './components/auth/LoginPage';
+import { RegisterModal } from './components/auth/RegisterModal';
 import { DashboardView } from './components/DashboardView';
 import { Logo } from './components/Logo';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -120,11 +123,7 @@ function mapApiEvent(ev: ApiTaskEvent, projectName: string): ActivityEvent {
 
 function App() {
   const [token, setToken] = useState<string | null>(() => getStoredToken());
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [isRegisterOpen, setIsRegisterOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -195,31 +194,44 @@ function App() {
     (agent) => agent.status === 'running' || agent.status === 'reviewing',
   ).length;
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthLoading(true);
-    try {
-      const res =
-        authMode === 'login'
-          ? await loginUser(email, password)
-          : await registerUser(email, password);
-      setToken(res.access_token);
-      setSettings((prev) => ({ ...prev, developerName: res.user.email }));
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     setStoredToken(null);
     setToken(null);
     setProjects([]);
     setTasks([]);
     setActivities([]);
     setRawTasks([]);
+    setEventsByTask({});
+    setSelectedProjectId(null);
+    setApiError(null);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedListener(handleLogout);
+    return () => setUnauthorizedListener(null);
+  }, [handleLogout]);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    void getMe()
+      .then((user) => {
+        if (!cancelled) {
+          setSettings((prev) => ({ ...prev, developerName: user.email }));
+        }
+      })
+      .catch(() => {
+        // 401 is handled by unauthorizedListener; other errors surface in workspace refresh
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const handleAuthSuccess = (auth: AuthResponse) => {
+    setToken(auth.access_token);
+    setSettings((prev) => ({ ...prev, developerName: auth.user.email }));
+    setApiError(null);
   };
 
   const handleCreateProject = async (
@@ -288,75 +300,17 @@ function App() {
 
   if (!token) {
     return (
-      <div className="ds-shell" style={{ justifyContent: 'center', alignItems: 'center', padding: '2rem' }}>
-        <div className="ds-ambient-glow" aria-hidden="true" />
-        <div className="ds-card" style={{ maxWidth: '420px', width: '100%', padding: '2rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-            <Logo />
-            <div>
-              <h1 style={{ margin: 0, fontSize: '1.25rem' }}>DEEPSLATE</h1>
-              <p style={{ margin: 0, opacity: 0.7, fontSize: '0.875rem' }}>
-                Autonomous AI Software Engineering
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div>
-              <label htmlFor="auth-email" style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.875rem' }}>
-                Email
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                className="ds-input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@deepslate.dev"
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="auth-password" style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.875rem' }}>
-                Password
-              </label>
-              <input
-                id="auth-password"
-                type="password"
-                required
-                minLength={8}
-                className="ds-input"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            {authError && (
-              <p style={{ color: '#f87171', margin: 0, fontSize: '0.875rem' }}>{authError}</p>
-            )}
-
-            <button type="submit" className="ds-btn ds-btn-primary" disabled={authLoading}>
-              {authLoading ? 'Please wait...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            className="ds-btn ds-btn-ghost"
-            onClick={() => {
-              setAuthMode((m) => (m === 'login' ? 'register' : 'login'));
-              setAuthError(null);
-            }}
-            style={{ width: '100%', marginTop: '0.75rem' }}
-          >
-            {authMode === 'login' ? 'Need an account? Register' : 'Already have an account? Sign In'}
-          </button>
-        </div>
-      </div>
+      <>
+        <LoginPage
+          onSuccess={handleAuthSuccess}
+          onOpenRegister={() => setIsRegisterOpen(true)}
+        />
+        <RegisterModal
+          isOpen={isRegisterOpen}
+          onClose={() => setIsRegisterOpen(false)}
+          onSuccess={handleAuthSuccess}
+        />
+      </>
     );
   }
 
@@ -376,6 +330,7 @@ function App() {
         activeAgentCount={activeAgentCount}
         developerName={settings.developerName}
         roleTitle={settings.roleTitle}
+        onLogout={handleLogout}
       />
 
       <div className="ds-main-column">
